@@ -75,11 +75,13 @@ def read_dnc_file(path: Path) -> set[tuple[str, str]]:
         cells = [row[i] for i in columns if i < len(row)] if columns else row[:1] + [c for c in row[1:] if "@" in c]
         found = set()
         for cell in cells:
+            if not cell:
+                continue
             try:
                 found.add(read_entry(cell))
             except ListError as exc:
-                if "free mail" in str(exc):
-                    raise
+                if "free mail" in str(exc) or columns or "@" in cell:
+                    raise ListError(f"line {number} of a do-not-contact file: {exc}") from exc
         if not found and (number > 1 or columns):
             raise ListError(f"line {number} of a do-not-contact file has no address or domain")
         out |= found

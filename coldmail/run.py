@@ -302,6 +302,7 @@ def run_once(con, cfg, now=None, send=False, imap=open_imap, smtp=open_smtp, fet
     if broken() > before:
         alert(cfg, "an email could not be read. Open the mailbox and look at it yourself")
         out["unreadable"] = broken() - before
+    began = now
     now = clock()  # reading can be slow, or the computer slept, so look at the time again
     out["why"] = blockers(con, cfg, now)
     if not send:
@@ -311,6 +312,9 @@ def run_once(con, cfg, now=None, send=False, imap=open_imap, smtp=open_smtp, fet
     for box in cfg.mailboxes:
         now = clock()
         if off_switch(cfg) or get_state(con, "halt") or not in_window(cfg, now):
+            break
+        if now - began > timedelta(minutes=10):
+            out["why"].append("reading was more than 10 minutes ago, so the next run reads again first")
             break
         if sent_today(con, cfg, now) >= cfg["daily_total"]:
             out["why"].append("today's total is reached")

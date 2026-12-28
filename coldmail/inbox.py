@@ -112,18 +112,33 @@ def classify(msg, raw=b"") -> tuple[str, str]:
     return "reply", text
 
 
+def everything(msg, raw) -> str:
+    """The raw email plus each text part decoded, because a bounce may hide the address in base64."""
+    out = [raw[:200_000].decode("utf-8", "replace")]
+    try:
+        for part in list(msg.walk())[:50]:
+            if part.get_content_maintype() == "text" or part.get_content_type() == "message/rfc822-headers":
+                out.append((part.get_payload(decode=True) or b"")[:200_000].decode("utf-8", "replace"))
+    except Exception:  # noqa: BLE001 - the raw text above is still searched
+        pass
+    # Mail programs may break a long line with "=" at its end.
+    return "\n".join(out + [out[0].replace("=\r\n", "").replace("=\n", "")])
+
+
 def find_contact(con, msg, kind, raw):
     """By thread first, then by the sender's address. In a bounce or complaint, by any id or address inside it."""
-    inside = raw.decode("utf-8", "replace")[:200_000] if kind in ("bounce_hard", "bounce_soft", "complaint") else ""
+    inside = everything(msg, raw) if kind in ("bounce_hard", "bounce_soft", "complaint") else ""
     ids = re.findall(r"<[^<>\s]{1,250}>", header(msg, "In-Reply-To") + " " + header(msg, "References") + " " + inside)
     for mid in ids:
         row = con.execute("SELECT contact_id FROM drafts WHERE message_id=?", (mid,)).fetchone()
         if row:
             return row["contact_id"]
     code = re.search(r"\b[0-9a-f]{24}\b", header(msg, "Subject"))  # our stop link puts the person's id in the subject
-    row = con.execute("SELECT id FROM contacts WHERE unsub_id=?", (code.group(0),)).fetchone() if code else None
-    if row:
-        return row["id"]
+    codes = ([code.group(0)] if code else []) + re.findall(r"\b[0-9a-f]{24}\b", inside)
+    for value in codes[:200]:
+        row = con.execute("SELECT id FROM contacts WHERE unsub_id=?", (value,)).fetchone()
+        if row:
+            return row["id"]
     addresses = addresses_in(msg, "From", "Reply-To")
     addresses += re.findall(r"[A-Za-z0-9._%+'-]{1,64}@[A-Za-z0-9.-]{1,200}[A-Za-z0-9]", inside)
     for address in addresses:
@@ -144,14 +159,15 @@ def handle(con, cfg, box_email, raw: bytes, now) -> str:
     if con.execute("SELECT 1 FROM inbound WHERE mailbox=? AND message_key=?", (box_email, key)).fetchone():
         return "seen"
     try:
-        if not msg.keys():
-            raise ValueError
+        if not msg.keys() or not sender_of(msg):
+            raise ValueError  # no sender we can read, so search the whole email for who it is about
         kind, text = classify(msg, raw)
         readable = True
     except Exception:  # noqa: BLE001 - cannot be read: keep the person safe by treating it as an answer
         plain = raw[:200_000].decode("utf-8", "replace").replace("\r\n", "\n")
         kind, text, readable = ("stop" if STOP.search(own_words(plain.partition("\n\n")[2])) else "reply"), "", False
         event(con, now, "unreadable")
+    text = text.encode("utf-8", "replace").decode("utf-8")
     cid = find_contact(con, msg, kind if readable else "complaint", raw)
     if kind in ("bounce_hard", "bounce_soft", "complaint") and not (cid and con.execute(
             "SELECT 1 FROM drafts WHERE contact_id=? AND status IN ('sent','sending','unknown')", (cid,)).fetchone()):

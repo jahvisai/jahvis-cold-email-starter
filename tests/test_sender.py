@@ -1,3 +1,4 @@
+import base64
 import contextlib
 import csv
 import io
@@ -403,7 +404,7 @@ class FoundInReview(Base):
         for text, want in good.items():
             path.write_text(text)
             self.assertEqual(people.read_dnc_file(path), want, text)
-        for text in ("", "email\nnot sure\n", "email\ngmail.com\n", "a@b.test\n???\n"):
+        for text in ("", "email\nnot sure\n", "email\ngmail.com\n", "a@b.test\n???\n", "pat@@realty.test\na@b.test\n", "email,domain\npat@@realty.test,b.test\n"):
             path.write_text(text)
             with self.assertRaises(people.ListError, msg=text):
                 people.read_dnc_file(path)
@@ -472,6 +473,38 @@ class FoundInReview(Base):
                     run.fetch_unsubs(self.cfg)
             finally:
                 run.OPENER = old
+
+    def test_stop_with_a_broken_sender_name(self):
+        cid = self.start()
+        self.mail.append(b"From: =?utf-8?b?!!!?= =?x?q?\xff?= <<pat@realty.test>\r\nSubject: hi\r\nMessage-ID: <n@r.test>\r\n\r\nremove me\r\n")
+        self.mail.append(b"Subject: hi\r\nX-Sender: pat@realty.test\r\nMessage-ID: <n2@r.test>\r\n\r\nremove me\r\n"); self.go()
+        self.assertEqual(self.status(cid), "stopped")
+
+    def test_complaint_with_only_our_unsubscribe_id(self):
+        cid = self.start()
+        uid = self.con.execute("SELECT unsub_id FROM contacts").fetchone()[0]
+        self.mail.append(f"From: fbl@isp.test\r\nMessage-ID: <c@isp.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/report; report-type=feedback-report; boundary=y\r\n\r\n--y\r\nContent-Type: message/rfc822-headers\r\n\r\nTo: hidden\r\nList-Unsubscribe: <https://stop.test/u/{uid}.aa>\r\n\r\n--y--\r\n".encode()); self.go()
+        self.assertEqual(self.status(cid), "stopped")
+        self.assertEqual(self.con.execute("SELECT COUNT(*) FROM events WHERE kind='complaint'").fetchone()[0], 1)
+
+    def test_bounce_in_base64(self):
+        cid = self.start()
+        body = base64.encodebytes(b"No such user: pat@realty.test. Status 5.1.1").decode()
+        self.mail.append(f"From: postmaster@mx.test\r\nSubject: failed\r\nMessage-ID: <e@mx.test>\r\nMIME-Version: 1.0\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n\r\n{body}\r\n".encode()); self.go()
+        self.assertEqual(self.status(cid), "bounced")
+
+    def test_computer_slept_after_reading(self):
+        self.person(); self.draft()
+        times = iter([NOW] + [NOW + timedelta(days=1)] * 5)
+        out = run.run_once(self.con, self.cfg, lambda: next(times), True, lambda b: FakeIMAP([]), lambda b: FakeSMTP(self.sent), lambda c: [])
+        self.assertEqual(self.sent, [])
+        self.assertIn("reads again", out["why"][0])
+
+    def test_reply_with_a_character_that_cannot_be_saved(self):
+        cid = self.start()
+        self.mail.append(b"From: pat@realty.test\r\nMessage-ID: <u@r.test>\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-7\r\n\r\nhi +2AA- there\r\n")
+        out = self.go()
+        self.assertEqual((self.status(cid), out["why"]), ("replied", ["nothing ready"]))
 
     def test_take_back(self):
         self.person(); did = self.draft()
