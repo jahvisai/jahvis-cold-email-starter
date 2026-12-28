@@ -11,7 +11,7 @@ from email.message import EmailMessage
 from pathlib import Path
 
 from . import db, drafts, inbox, people, report, review, run
-from .config import Config, ConfigError, domain_of
+from .config import Config, ConfigError, domain_of, load_env_file
 
 
 def parser():
@@ -20,6 +20,7 @@ def parser():
     sub = p.add_subparsers(dest="cmd", required=True)
     add = lambda name, text: sub.add_parser(name, help=text, description=text)
     add("init", "make config.json from the example")
+    add("folders", "list the folder names in each mailbox, so you can add the spam folder")
     add("doctor", "list everything that still blocks real sending")
     c = add("check-domain", "check the DNS records of a sending domain"); c.add_argument("domain"); c.add_argument("--dkim", default="", help="the DKIM selector your mailbox company gave you")
     c = add("add-people", "add a CSV list of people"); c.add_argument("csv"); c.add_argument("--source", required=True, help="where the list came from")
@@ -32,7 +33,7 @@ def parser():
     c = add("inbox-test", "send a test to your own inboxes, or record the result"); c.add_argument("action", choices=["send", "record"]); c.add_argument("--subject", default="Notes from today"); c.add_argument("--body-file"); c.add_argument("--in-inbox", type=int); c.add_argument("--total", type=int)
     c = add("block", "never email this address or @domain again"); c.add_argument("value"); c.add_argument("--reason", default="added by hand")
     c = add("block-file", "block everyone in a CSV"); c.add_argument("csv")
-    add("replies", "show replies that need a label")
+    add("replies", "show new replies, and the ones read as a stop")
     c = add("label", "correct the label on a reply"); c.add_argument("reply", type=int); c.add_argument("label", choices=inbox.LABELS)
     add("sort-replies", "let the model on this computer label new replies")
     add("report", "the counts")
@@ -50,6 +51,7 @@ def main(argv=None) -> int:
     now = datetime.now(timezone.utc)
     try:
         if a.cmd == "init":
+            home.mkdir(parents=True, exist_ok=True)
             target = home / "config.json"
             if target.exists():
                 print("config.json is already here. Nothing changed.")
@@ -67,6 +69,7 @@ def main(argv=None) -> int:
             for name, ok, meaning in rows:
                 print(f"{'PASS' if ok else 'FAIL'}  {name}: {meaning}")
             return 0 if all(ok for _, ok, _ in rows) else 1
+        load_env_file(home)
         cfg = Config.load(home)
         con = db.connect(cfg.data_dir)
         return command(a, cfg, con, now)
@@ -81,6 +84,10 @@ def command(a, cfg, con, now) -> int:
         issues = [w for w in run.blockers(con, cfg, now) if "outside your sending hours" not in w]
         print("\n".join("- " + w for w in issues) if issues else "Everything is ready. run --send will send real email.")
         return 1 if issues else 0
+    if a.cmd == "folders":
+        for number, box in enumerate(cfg.mailboxes, 1):
+            print(f"Mailbox {number}: " + ", ".join(inbox.folder_names(box)))
+        return 0
     if a.cmd == "add-people":
         print(json.dumps(people.import_contacts(con, path(a.csv), a.source, now)))
     elif a.cmd == "add-checks":
@@ -128,8 +135,8 @@ def command(a, cfg, con, now) -> int:
         people.export_blocked(con, cfg.data_dir / "do-not-contact.csv")
         print(f"{len(rows)} blocked.")
     elif a.cmd == "replies":
-        for r in con.execute("SELECT i.*, c.first_name, c.company FROM inbound i JOIN contacts c ON c.id=i.contact_id WHERE i.kind='reply' AND COALESCE(i.label_by,'')<>'owner' ORDER BY i.id"):
-            print(clean(f"[{r['id']}] {r['first_name']}, {r['company']} (label: {r['label'] or 'none'})\n{r['text']}\n"))
+        for r in con.execute("SELECT i.*, c.first_name, c.company FROM inbound i JOIN contacts c ON c.id=i.contact_id WHERE i.kind IN ('reply','stop') AND COALESCE(i.label_by,'')<>'owner' ORDER BY i.id"):
+            print(clean(f"[{r['id']}] {r['first_name']}, {r['company']} ({'read as a stop and blocked. Not a stop? Answer by hand' if r['kind'] == 'stop' else 'label: ' + (r['label'] or 'none')})\n{r['text']}\n"))
     elif a.cmd == "label":
         row = con.execute("SELECT i.*, c.email FROM inbound i JOIN contacts c ON c.id=i.contact_id WHERE i.id=?", (a.reply,)).fetchone()
         if not row:
@@ -154,7 +161,14 @@ def command(a, cfg, con, now) -> int:
         db.set_state(con, "halt", None)
         print("Cleared. The counts that stop sending start again from zero.")
     elif a.cmd == "export-instantly":
-        print(f"{report.export_instantly(con, cfg, path(a.csv), now)} people written. This sender will not email them.")
+        with run.one_at_a_time(cfg):
+            run.pull_stops(con, cfg, now)
+            if run.off_switch(cfg) or db.get_state(con, "halt"):
+                raise ConfigError("sending is stopped, so nobody is handed over. Run doctor to see why")
+            out = report.export_instantly(con, cfg, path(a.csv), now)
+        print(f"{out['written']} people written, {out['with_follow_up']} with a follow-up. This sender will not email them.")
+        if out["left_out"]:
+            print(f"- {out['left_out']} left out: blocked, not checked in the last {cfg['verified_max_age_days']} days, changed after you approved, a coworker is already in a conversation or said stop, the follow-up is not approved yet, or a text starts with = + - or @.")
     elif a.cmd == "export-training":
         print(f"{report.write_training(con, cfg, path(a.jsonl), a.private_details_removed)} records written.")
     return 0

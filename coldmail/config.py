@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 from datetime import date
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -30,11 +31,30 @@ DEFAULTS = {
     "never_send_from": [],
     "dnc_files": [],
     "local_model": "",
+    "owner_tag": "owner",  # the name export-training writes for your own words
 }
 
 
 class ConfigError(Exception):
     pass
+
+
+def load_env_file(root: Path) -> None:
+    """Reads NAME=value lines from .env in the same folder. A value already set on the computer wins."""
+    path = Path(root) / ".env"
+    if not path.exists():
+        return
+    for number, line in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), 1):
+        line = re.sub(r"^\s*export\s+", "", line).strip()
+        if not line or line.startswith("#"):
+            continue
+        name, eq, value = (part.strip() for part in line.partition("="))
+        quoted = re.match(r"""(["'])(.*)\1\s*(#.*)?$""", value)
+        value = quoted.group(2) if quoted else re.sub(r"(^|\s+)#.*$", "", value)
+        if not eq or not re.fullmatch(r"[A-Z][A-Z0-9_]{2,60}", name):
+            print(f"Line {number} of .env was skipped. Write it as NAME=value, with the name in capitals.", file=sys.stderr)
+        elif value and not os.environ.get(name):
+            os.environ[name] = value
 
 
 def secret(name: str) -> str:

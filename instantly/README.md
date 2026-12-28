@@ -16,8 +16,8 @@ Use this when you need about 100 or more new people a day, or you run it for a c
 2. Check every domain: `python3 -m coldmail check-domain the-domain.com --dkim selector`.
 3. Connect the mailboxes in Instantly and leave them for about 4 weeks before the first cold email.
 4. Import your do-not-contact list into Instantly's block list first.
-5. Write and approve with this repo as usual, then run `python3 -m coldmail export-instantly instantly.csv`. This sender then leaves those people alone, so nobody hears from you twice.
-6. In Instantly, make a campaign and upload the file. Use `{{subject_line}}` as the subject and `{{email_body}}` as the text. Open the preview and read three people before you go on: the line breaks must look right.
+5. Write and approve with this repo as usual, then run `python3 -m coldmail export-instantly instantly.csv`. It pulls in new stops first, and it leaves out anyone whose check is old or whose text changed. This sender then leaves those people alone, so nobody hears from you twice.
+6. In Instantly, make a campaign and upload the file. Use `{{subject_line}}` as the subject and `{{email_body}}` as the text. Add a second step 4 business days later with an empty subject and `{{follow_up_body}}`, and only for people who have one. Open the preview and read three people before you go on: the line breaks must look right.
 7. Add your postal address, the line that says it is a business offer, and an unsubscribe line. Turn on "stop on reply".
 8. Send the campaign to 10 of your own inboxes. Start only if 8 or more land in the main inbox.
 

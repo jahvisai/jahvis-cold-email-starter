@@ -22,14 +22,16 @@ Goal: 20 good people beat 500 weak ones. Every row is a real person who still wo
 ## Find the address
 
 7. **Free first:** an address the person or company shows openly on a public page. Save the page. If a page hides the address from robots, do not decode it: leave it for the owner to read by eye, or use step 8. A shared inbox (info@, office@) is fine only when the owner runs a tiny firm and agrees.
-8. **Then a paid finder, only for the gaps,** if the owner has one. Say the price as "up to" and wait for a yes. With more than 10 people, run 10 first and show the result.
+8. **Then a paid finder, only for the gaps,** if the owner has one. Say the price as "up to" and wait for a yes. With 10 people or fewer, run them after the yes. With more, run 10 first and show the result before paying for the rest.
 9. **Never guess** an address from a pattern.
-10. **Match check, every row:** the part after the @ must be the same business as the company in the row. A different business is a wrong match, so drop it.
+10. **Match check, every row:** the part after the @ must be the same business as the company in the row. A different business is a wrong match, so drop it. A solo owner who shows a free address (such as gmail.com) on their own official site is "unsure": ask the owner before you keep or drop it.
 
 ## Save and check
 
 11. Save `list.csv`: `email,first_name,last_name,company,title,city,source_url`. Save `facts.json`: `{"email", "fact", "quote", "fact_url", "fact_date", "kind": "signal or standing", "signal", "signal_ends"}`.
 12. Run `python3 -m coldmail add-people list.csv --source "where it came from"`.
-13. Run `to-check to-check.csv`, let the owner upload it to an address checker, save the results as `results.csv`, then run `add-checks results.csv`. Only `ok`, `safe`, `valid` and `deliverable` pass. A catch-all or unknown result does not.
+13. Run `to-check to-check.csv`, let the owner upload it to an address checker (some give 20 free checks a day), save the results as `results.csv` with a column named `email` and one named `status` or `result`, then run `add-checks results.csv`. Only `ok`, `safe`, `valid` and `deliverable` pass. A catch-all or unknown result does not.
+
+On a first list, stop at 5 people. Ask the owner to open each source page and say if the fact is true. When a row is wrong, fix `target.md`, not the row. Then build the rest.
 
 Tell the owner how many you looked at and why each one was dropped. Do not print the addresses.

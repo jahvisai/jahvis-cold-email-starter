@@ -39,6 +39,15 @@ def block(con, now, value, reason, kind="email", cfg=None):
             export_blocked(con, cfg.data_dir / "do-not-contact.csv")
 
 
+def company_is_taken(con, person_id, address) -> bool:
+    """True when a coworker is in a conversation, was handed over, or asked us to stop. A coworker who only left does not count."""
+    host = domain_of(address)
+    return host not in FREE_MAIL and con.execute(
+        "SELECT 1 FROM contacts c WHERE id<>? AND substr(email, instr(email,'@')+1)=? AND (status IN ('active','replied','handed to Instantly')"
+        " OR (status='stopped' AND NOT EXISTS (SELECT 1 FROM blocked b WHERE b.value=c.email AND b.reason='left the company')))",
+        (person_id, host)).fetchone() is not None
+
+
 def read_entry(value: str) -> tuple[str, str]:
     """An address, or a whole company as @domain or domain. Anything else is an error, never a silent skip."""
     value = norm_email(value)
