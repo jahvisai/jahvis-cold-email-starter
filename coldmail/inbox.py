@@ -13,6 +13,7 @@ import urllib.request
 from datetime import timedelta
 from email.utils import getaddresses
 
+from . import notes
 from .config import LOCAL, norm_email, secret
 from .db import event, halt, iso, set_state
 from .people import block
@@ -193,6 +194,21 @@ def handle(con, cfg, box_email, raw: bytes, now) -> str:
         event(con, now, "unreadable")
     text = text.encode("utf-8", "replace").decode("utf-8")
     cid = find_contact(con, msg, kind if readable else "complaint", raw)
+    if cid is None:
+        machine = kind in ("bounce_hard", "bounce_soft", "complaint")
+        words = header(msg, "Subject") + "\n" + text
+        stop = kind in ("stop", "reply", "gone") and (says_stop(words) or says_no(text) or bool(re.match(r"^\s*(stop|unsubscribe|remove)\b", header(msg, "Subject"), re.I)))
+        ids = re.findall(r"<[^<>\s]{1,250}>", header(msg, "In-Reply-To") + " " + header(msg, "References") + " " + (everything(msg, raw) if machine else ""))
+        friend = notes.who(con, ids, addresses_in(msg, "From", "Reply-To") if msg.keys() else [], everything(msg, raw) if machine or stop or not readable else "")
+        if friend:
+            warm = notes.incoming(con, now, box_email, friend, "" if machine else sender_of(msg), kind, stop, readable)
+            whole = raw[:200_000].decode("utf-8", "replace") + body_text_safe(msg)
+            about = stop and matches(con, box_email, header(msg, "Subject"), whole, sender_of(msg))
+            number = con.execute("INSERT INTO inbound(mailbox,message_key,kind,at,text) VALUES(?,?,?,?,'')", (box_email, key, "stop" if about else "warm", iso(now))).lastrowid
+            if about:  # their stop may also be about someone on the cold list, who waits until the owner has looked
+                queue(con, now, number, box_email, header(msg, "Subject"), text, whole, sender_of(msg))
+            check_limits(con, cfg, now)
+            return warm
     if kind in ("bounce_hard", "bounce_soft", "complaint") and not (cid and con.execute(
             "SELECT 1 FROM drafts WHERE contact_id=? AND status IN ('sent','sending','unknown')", (cid,)).fetchone()):
         event(con, now, "unmatched_" + kind)  # anyone can fake one of these, so it only shows in the report

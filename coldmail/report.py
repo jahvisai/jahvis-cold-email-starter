@@ -174,7 +174,7 @@ def export_instantly(con, cfg, path: Path, now) -> dict:
     with open(path, "x", newline="", encoding="utf-8") as handle:
         os.chmod(path, 0o600)
         writer = csv.writer(handle)
-        writer.writerow(["email", "first_name", "last_name", "company_name", "subject_line", "email_body", "follow_up_body"])
+        writer.writerow(["Email", "First Name", "Last Name", "Company Name", "Subject_line", "Email_body", "Follow_up_body"])
         for r in con.execute("SELECT d.*, c.email, c.first_name, c.last_name, c.company, c.check_result, c.checked_at, c.status AS person FROM drafts d"
                              " JOIN contacts c ON c.id=d.contact_id WHERE d.step=1 AND d.status='approved' ORDER BY d.id").fetchall():
             old = not r["checked_at"] or now - parse(r["checked_at"]) > timedelta(days=cfg["verified_max_age_days"])

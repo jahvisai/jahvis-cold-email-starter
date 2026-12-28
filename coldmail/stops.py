@@ -4,7 +4,8 @@ from __future__ import annotations
 import re
 
 from .config import EMAIL, domain_of
-from .db import event, iso
+from .db import event, iso, set_state
+from .notes import wrote_from
 from .people import FREE_MAIL, ListError, block
 
 SENT = "SELECT c.*, d.subject AS sent_subject, d.mailbox AS sent_from FROM contacts c JOIN drafts d ON d.contact_id=c.id AND d.step=1 AND d.status IN ('sent','sending','unknown')"
@@ -38,6 +39,8 @@ def queue(con, now, number, mailbox, subject, own, everything, sender) -> None:
     answer_like = re.match(r"\s*(re|rv)\s*:", subject or "", re.I) or plain or not advert or says_no(own)
     personal = len(own.split()) <= 60 and bool(answer_like)
     anyone = con.execute(SENT + " WHERE d.mailbox=? LIMIT 1", (mailbox,)).fetchone()
+    if not found and personal and wrote_from(con, mailbox):
+        set_state(con, "warm_hold", iso(now))  # maybe a warm-up person: no notes until the owner has looked
     if not found and not (personal and anyone):
         return  # nobody was written to from here, or it is an advert that has "unsubscribe" in it
     con.execute("UPDATE inbound SET text=? WHERE id=?", (own[:2000], number))

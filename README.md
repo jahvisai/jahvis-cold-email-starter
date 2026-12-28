@@ -2,7 +2,7 @@
 
 Send a small number of careful cold emails from your own mailbox. You read and approve every one. The sender does the boring safety jobs: it stops when someone says stop, reads bounces, keeps a do-not-contact list, and holds you to a daily limit.
 
-Built for about 10 new people a day. It has no monthly fee. You pay for a domain and a mailbox. If you need 100 or more new people a day, use the Instantly version in `instantly/`.
+Built for about 10 new people a day. It has no monthly fee. You pay for a domain and a mailbox. If you need 100 or more new people a day, use the Instantly version in `instantly/`. You can start here and move the same domain and mailboxes there later.
 
 **This is not legal advice.** The footer and stop handling follow the main points of the US CAN-SPAM law. Other countries are stricter. Ask a lawyer about your case, and read your mailbox company's rules before you buy. Many do not allow cold email.
 
@@ -10,6 +10,7 @@ Built for about 10 new people a day. It has no monthly fee. You pay for a domain
 
 - A Mac or Linux computer that is on during your sending hours, with Python 3.9 or newer
 - A new domain, never your main one, and 1 to 3 mailboxes at a company that allows lawful cold email
+- To be able to move later: buy the domain in your own name, and pick a mailbox company that gives you SMTP and IMAP logins
 - On Windows, use the Instantly version or Linux inside Windows (WSL). The sender itself needs Mac or Linux
 - [Claude Code](https://code.claude.com/docs/en/overview), to help you set up and write
 
@@ -154,7 +155,7 @@ A person who says stop to one tool must not hear from another. Fill in `stop_syn
 
 The lists are read again right before each email and each export. A list that is missing, damaged or older than 24 hours stops all sending. Stops are only ever added. Keep the folder private and out of git.
 
-Nothing is sent until `live` is `true`, the inbox test has passed, and you run with `--send`.
+No cold email is sent until `live` is `true`, the inbox test has passed, and you run with `--send`. Warm-up notes and inbox tests are the exception: they go only to people who said yes and to your own inboxes, and only when you ask for it.
 
 ## Good emails, checked as a group
 
@@ -175,11 +176,23 @@ A new domain needs age and a little real mail. It should not sit silent, and it 
 | When | What you do | Command |
 |---|---|---|
 | Week 1 | Add the 4 records. Send a test to your own inbox, answer it, and see the answer arrive | `warm-up record two-way --mailbox 1` |
-| Weeks 2 to 4 | Write a few real emails a week to people who expect one and will answer: a supplier, a friend in the trade, your accountant | `warm-up record real-mail --count 2 --mailbox 1` |
+| Weeks 2 to 4 | Real notes to people who said yes: 1, then 2, then 3 each weekday per mailbox. Claude writes, you read, the sender sends | `warm-up today`, then `warm-up send notes.json` |
 | Week 2 or 3 | A small inbox check with 3 or more of your own inboxes | `inbox-test send --early`, then `inbox-test record --in-inbox 3 --total 3` |
 | After day 30 | The final test: at least 8 of 10 of your own inboxes show it in the main inbox | `inbox-test send`, then `inbox-test record` |
 | Week 1 of sending | At most 5 a day per mailbox, 10 in total | |
 | Weeks 2 to 4 of sending | 10, then 15, then 20 per mailbox, still 10 in total. Each step needs your yes | `raise-limit --mailbox 1` |
+
+### The automatic warm-up
+
+1. Ask 10 to 20 people you know: "Can I send you a few short emails from my new address, and will you answer them?" Friends, suppliers and people in your trade are fine.
+2. Put those who said yes in a CSV: `email,first_name,how_i_know_them,said_yes`. Load it with `python3 -m coldmail warm-up people friends.csv`.
+3. Each weekday, tell Claude: **"Do today's warm-up notes."** It runs `warm-up today`, asks you for one true thing for each person, and writes `notes.json`. You read the notes, and after your yes they go out.
+
+The sender keeps the pace, gives each person 5 days of rest, and leaves someone alone after 2 notes without an answer. It counts the answers by itself. A no or a stop ends it for good. Is a stop from an address it does not know? Then notes wait until you say who it was: run `warm-up list`, take that person off with `warm-up remove 3`, and run `warm-up remove nobody` to go on. Wrote one by hand? Use `warm-up record real-mail`.
+
+Once a day, before it sends, it also looks up your domain on the Spamhaus blocklist. If the domain is on it, everything stops. `warm-up lists` does it now. Once a week, look at [Validity's list](https://lookup.validity.tools/heatwave) by hand too.
+
+**Why not a warm-up network?** Those tools let strangers' mailboxes chat with each other by themselves. Spamhaus says that using one gets the domain listed, and Validity keeps a list of domains that did it. We found no independent test that shows they help.
 
 - Follow-ups, inbox tests and the real mail you write down all use up the mailbox's limit. The total counts cold emails and follow-ups.
 - More than 10 a day in total needs a higher `daily_total` and `raise-limit --total 20`.
@@ -223,7 +236,7 @@ If the connection drops in the middle of sending, that email is marked "not sure
 ## What it does not do
 
 - It does not find addresses, and it does not guess them.
-- It does not fake opens, clicks or conversations to look popular. Most people call that a warm-up network. This sender starts slowly instead.
+- It does not fake opens, clicks or conversations. Its warm-up sends real notes to people who said yes.
 - It does not answer replies for you.
 - It cannot promise the inbox. Test with your own accounts before you start and every month.
 

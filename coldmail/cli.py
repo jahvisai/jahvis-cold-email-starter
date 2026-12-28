@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from pathlib import Path
 
-from . import db, dns, drafts, inbox, people, quality, report, review, run, stops, sync, warmup
+from . import db, dns, drafts, inbox, move, notes, people, quality, report, review, run, stops, sync, warmup
 from .config import Config, ConfigError, domain_of, load_env_file
 
 
@@ -34,7 +34,7 @@ def parser():
     c = add("run", "read replies, then send what is due"); c.add_argument("--send", action="store_true", help="really send. Without it, this is a practice run")
     c = add("preview", "write one email to a file so you can read exactly what would go out"); c.add_argument("draft", type=int)
     c = add("inbox-test", "send a test to your own inboxes, or record the result"); c.add_argument("action", choices=["send", "record"]); c.add_argument("--subject", default="Notes from today"); c.add_argument("--body-file"); c.add_argument("--in-inbox", type=int); c.add_argument("--total", type=int); c.add_argument("--early", action="store_true", help="a small check in week 2 or 3, with 3 or more of your own inboxes")
-    c = add("warm-up", "show how far each mailbox is, or write down what you did"); c.add_argument("action", nargs="?", choices=["show", "record"], default="show"); c.add_argument("kind", nargs="?", choices=["two-way", "real-mail"]); c.add_argument("--mailbox", type=int, default=1); c.add_argument("--count", type=int, default=1)
+    c = add("warm-up", "show how far each mailbox is, or write down what you did"); c.add_argument("action", nargs="?", choices=["show", "record", "people", "today", "send", "lists", "list", "remove"], default="show"); c.add_argument("kind", nargs="?", help="for record: two-way or real-mail. For people and send: the file. For remove: a person number, or nobody"); c.add_argument("--yes", action="store_true", help="for send: you read the notes, send them"); c.add_argument("--mailbox", type=int, default=1); c.add_argument("--count", type=int, default=1)
     c = add("raise-limit", "your yes to the next daily limit"); c.add_argument("--mailbox", type=int, help="the mailbox number"); c.add_argument("--total", type=int, help="most emails a day from all mailboxes together")
     add("stops", "stops and answers from an unknown address, for you to match to a person")
     c = add("link-stop", "say who an unknown stop came from"); c.add_argument("stop", type=int); c.add_argument("who", help="a person number, an email address, or nobody")
@@ -52,6 +52,8 @@ def parser():
     add("start", "turn the off switch back off")
     c = add("resume", "clear an automatic stop after you fixed the cause"); c.add_argument("--fixed", required=True, help="what you fixed")
     c = add("export-instantly", "write approved emails to a CSV for Instantly"); c.add_argument("csv")
+    c = add("to-instantly", "move the same mailboxes to Instantly, step by step"); c.add_argument("action", nargs="?", choices=["show", "start", "connect", "finish", "back", "history"], default="show"); c.add_argument("csv", nargs="?", help="for history: the file to write"); c.add_argument("--yes", action="store_true", help="really do it")
+    c = add("check-sequence", "check the shared follow-ups of a long Instantly sequence. It sends nothing"); c.add_argument("json")
     c = add("export-training", "write tagged records for a local model"); c.add_argument("jsonl"); c.add_argument("--private-details-removed", action="store_true")
     return p
 
@@ -86,6 +88,11 @@ def main(argv=None) -> int:
             people.write_list(Path(a.out).expanduser(), sorted((value, kind, db.iso(now)) for kind, value in rows))
             print(f"{len(rows)} on the shared stop list. Every sender's list is here and fresh.")
             return 0
+        if a.cmd == "check-sequence":  # needs no config.json
+            steps = json.loads(Path(a.json).expanduser().read_text())
+            issues = move.check_sequence(steps)
+            print("\n".join("- " + w for w in issues) if issues else f"Nothing found. {len(steps) + 2} emails for one person at most. Read each one yourself before it goes into Instantly.")
+            return 1 if issues else 0
         load_env_file(home)
         if a.cmd in ("dns-setup", "dns-dmarc"):
             path = home / "config.json"
@@ -155,6 +162,8 @@ def command(a, cfg, con, now) -> int:
         review.serve(cfg, a.port, not a.no_browser)
     elif a.cmd == "run":
         with run.one_at_a_time(cfg):
+            for line in notes.check_lists(con, cfg, now) if a.send else ():
+                print(line)
             out = run.run_once(con, cfg, send=a.send)
         print(f"Sent: {out['sent']}. New mail: {out['read'] or 'none'}.")
         if out.get("unreadable"):
@@ -229,10 +238,26 @@ def command(a, cfg, con, now) -> int:
         print("Saved." if a.who == "nobody" else "Saved. That person gets no more email.")
     elif a.cmd == "warm-up":
         if a.action == "record":
-            if not a.kind or a.count < 1:
+            if a.kind not in ("two-way", "real-mail") or a.count < 1:
                 raise ConfigError("say what you did: two-way or real-mail")
             warmup.record(con, now, mailbox(cfg, a.mailbox)["email"], a.kind, a.count)
-        print("\n".join(warmup.stages(con, cfg, now)))
+        if a.action in ("people", "send", "remove") and not a.kind:
+            raise ConfigError("give the file name too, or the person number for remove")
+        if a.action == "people":
+            out = notes.add_people(con, path(a.kind), now)
+            print(f"{out['added']} added. {out['no_yes']} have no yes yet. {out['left_out']} left out: no name, a broken address, blocked, or on your cold list.")
+        elif a.action == "today":
+            print(json.dumps(notes.today(con, cfg, now), indent=2, ensure_ascii=False))
+        elif a.action == "list":
+            print(clean("\n".join(notes.list_people(con)) or "Nobody yet."))
+        elif a.action == "remove":
+            print(notes.remove(con, now, a.kind))
+        elif a.action == "lists":
+            print("\n".join(notes.check_lists(con, cfg, now, again=True)))
+        elif a.action == "send":
+            return warm_send(a, cfg, con, now)
+        else:
+            print("\n".join([*warmup.stages(con, cfg, now), notes.summary(con)]))
     elif a.cmd == "raise-limit":
         if a.total:
             if a.total > cfg["daily_total"]:
@@ -258,6 +283,8 @@ def command(a, cfg, con, now) -> int:
         print("Cleared. The counts that stop sending start again from zero, and each mailbox goes back to its first daily limit.")
     elif a.cmd == "export-instantly":
         with run.one_at_a_time(cfg):
+            if move.stage(con) == "moving":
+                raise ConfigError("open follow-ups still go out from here, and two programs must not share a mailbox. Run to-instantly finish first")
             run.pull_stops(con, cfg, now)
             if run.off_switch(cfg) or db.get_state(con, "halt"):
                 raise ConfigError("sending is stopped, so nobody is handed over. Run doctor to see why")
@@ -265,8 +292,51 @@ def command(a, cfg, con, now) -> int:
         print(f"{out['written']} people written, {out['with_follow_up']} with a follow-up. This sender will not email them.")
         if out["left_out"]:
             print(f"- {out['left_out']} left out: blocked, not checked in the last {cfg['verified_max_age_days']} days, changed after you approved, a coworker is already in a conversation or said stop, the follow-up is not approved yet, or a text starts with = + - or @.")
+    elif a.cmd == "to-instantly":
+        return to_instantly(a, cfg, con, now)
     elif a.cmd == "export-training":
         print(f"{report.write_training(con, cfg, path(a.jsonl), a.private_details_removed)} records written.")
+    return 0
+
+
+def warm_send(a, cfg, con, now) -> int:
+    items = json.loads(Path(a.kind).expanduser().read_text())
+    for note in notes.check_notes(con, cfg, items, now):
+        print(clean(f"To {note['first_name']}, from mailbox {note['mailbox']}\nSubject: {note['subject']}\n{note['body']}\n"))
+    if not a.yes:
+        print("Nothing was sent. Read them, then add --yes.")
+        return 0
+    if run.off_switch(cfg):
+        raise ConfigError("the off switch is on")
+    with run.one_at_a_time(cfg):
+        run.read_all(con, cfg, now)  # an answer or a stop from this morning counts first
+        print("\n".join(notes.check_lists(con, cfg, now)))
+        print(f"{notes.send(con, cfg, items, now, run.open_smtp)} notes sent.")
+    return 0
+
+
+def to_instantly(a, cfg, con, now) -> int:
+    if a.action in ("start", "finish", "back") and not a.yes:
+        raise ConfigError({"start": "from then on this program emails no new people. Add --yes to do it",
+                           "finish": "from then on only Instantly sends from these mailboxes. Add --yes to do it",
+                           "back": "pause the campaigns in Instantly first, or people get two emails. Then add --yes"}[a.action])
+    if a.action == "history":
+        if not a.csv:
+            raise ConfigError("give a file name, for example already-emailed.csv")
+        print(f"{move.history(con, Path(a.csv).expanduser())} people written.")
+        return 0
+    with run.one_at_a_time(cfg):  # never in the middle of a send
+        if a.action == "start":
+            move.start(con, now)
+        elif a.action == "finish":
+            run.pull_stops(con, cfg, now)
+            move.finish(con, now)
+        elif a.action == "back":
+            move.back(con, now)
+        elif a.action == "connect":
+            print("\n".join(move.connect(con, cfg, now, a.yes)))
+            return 0
+    print("\n".join(move.show(con, cfg, now)))
     return 0
 
 

@@ -144,6 +144,8 @@ def why_not(con, cfg, draft, person, first, now) -> str | None:
     """Every reason one approved email may not go out right now."""
     if approval_hash(con, cfg, draft["id"]) != draft["approved_hash"]:
         return CHANGED
+    if draft["step"] == 1 and get_state(con, "move"):
+        return "you are moving to Instantly, so no new people from here. After to-instantly finish, hand them over with export-instantly"
     if is_blocked(con, person["email"]):
         return "on the do-not-contact list"
     if person["status"] != ("new" if draft["step"] == 1 else "active"):
@@ -304,6 +306,23 @@ def pull_stops(con, cfg, now, imap=open_imap, fetch=fetch_unsubs, instantly=None
         raise ConfigError(f"stops could not be read ({type(exc).__name__}), so nobody was handed over") from exc
 
 
+def read_all(con, cfg, now, imap=open_imap, instantly=None):
+    """Every inbox and every stop list, or an error. Used before warm-up notes go out."""
+    problem = sync.config_problem(cfg)
+    if problem:
+        raise ConfigError(problem)
+    try:
+        for number, box in enumerate(cfg.mailboxes, 1):
+            read_mailbox(con, cfg, box, now, imap)
+            if box.get("no_spam_folder") is not True and not get_state(con, "spam_folder:" + box["email"]):
+                raise ConfigError(f"the spam folder of mailbox {number} was not found, so a stop could be missed. Add it to spam_folders")
+        sync.sync_all(con, cfg, now, instantly)
+    except (ListError, ConfigError):
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise ConfigError(f"an inbox or stop list could not be read ({type(exc).__name__}), so nothing was sent") from exc
+
+
 def run_once(con, cfg, now=None, send=False, imap=open_imap, smtp=open_smtp, fetch=fetch_unsubs, instantly=None) -> dict:
     """send=False reads and reports only. Real email needs send=True AND every check below."""
     clock = (lambda: now) if isinstance(now, datetime) else now or (lambda: datetime.now(timezone.utc))
@@ -381,6 +400,8 @@ def blockers(con, cfg, now) -> list[str]:
         out.append("the off switch is on (a file named STOP)")
     if get_state(con, "halt"):
         out.append("sending is stopped: " + get_state(con, "halt"))
+    if get_state(con, "move") == "moved":
+        out.append("Instantly sends from these mailboxes now")
     if not inbox_test_ok(con, cfg, now):
         out.append("the inbox test has not passed (8 of 10 in the inbox) for every mailbox in the last month")
     out += sync.problems(con, cfg, now) + warmup.problems(con, cfg, now)

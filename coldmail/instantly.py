@@ -1,4 +1,4 @@
-"""Stops in both directions with an Instantly account (API v2). Checked against its docs on 2026-12-28. It never sends or starts anything."""
+"""Stops in both directions with an Instantly account (API v2). Checked against its docs on 2026-12-28. It never sends an email and never starts a campaign."""
 from __future__ import annotations
 
 import json
@@ -13,7 +13,7 @@ BASE = "https://api.instantly.ai/api/v2"
 PAGES = 1000
 
 
-def call(cfg, method, path, body=None) -> dict:
+def call(cfg, method, path, body=None, rows=True) -> dict:
     req = urllib.request.Request(BASE + path, json.dumps(body).encode() if body is not None else None, method=method, headers={
         "Authorization": "Bearer " + secret(cfg["stop_sync"]["instantly_key_env"]), "Content-Type": "application/json", "User-Agent": "coldmail"})
     from .run import OPENER  # no redirects, so the key goes to Instantly only
@@ -22,7 +22,7 @@ def call(cfg, method, path, body=None) -> dict:
             data = json.load(res)
     except (urllib.error.URLError, OSError, ValueError) as exc:
         raise ListError(f"Instantly could not be read ({getattr(exc, 'code', type(exc).__name__)})") from exc
-    if not isinstance(data, dict) or not isinstance(data.get("items"), list):
+    if not isinstance(data, dict) or rows and not isinstance(data.get("items"), list):
         raise ListError("Instantly gave a strange answer")
     return data
 

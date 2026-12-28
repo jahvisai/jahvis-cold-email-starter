@@ -157,6 +157,9 @@ def import_contacts(con, path: Path, source: str, now: datetime) -> dict:
             if is_blocked(con, email):
                 counts["blocked"] += 1
                 continue
+            if con.execute("SELECT 1 FROM friends WHERE email=?", (email,)).fetchone():
+                counts["already there"] += 1  # a warm-up person never gets a cold email
+                continue
             done = con.execute(
                 "INSERT OR IGNORE INTO contacts(email,first_name,last_name,company,title,city,source,source_url,unsub_id,created_at)"
                 " VALUES(?,?,?,?,?,?,?,?,?,?)",
