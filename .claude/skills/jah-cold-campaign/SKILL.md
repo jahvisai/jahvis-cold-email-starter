@@ -28,7 +28,7 @@ Run `jah-cold-signals`. The owner picks one to three signals.
 
 Run `jah-cold-list` for the exact target first (round 1). If it falls short, say how many you found and ask which one rule to loosen: area, size, type or signal. Each change is a new round with its own label. Never loosen a rule without asking.
 
-Before anything that costs money, give the full price as "up to" and wait for a yes. Plan for the real price to be up to half again higher than the listed one. With more than 10 people, run 10 first and show what came back.
+Before anything that costs money, give the full price as "up to" and wait for a yes. The real price can end up higher than the listed one, so check the balance before and after. With more than 10 people, run 10 first and show what came back.
 
 ## 4. Write
 
