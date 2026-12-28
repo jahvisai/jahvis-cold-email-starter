@@ -5,7 +5,7 @@ import json
 import os
 import re
 import sys
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -13,6 +13,8 @@ LOCAL = {"127.0.0.1", "localhost", "::1"}
 EMAIL = re.compile(r"^[a-z0-9_][a-z0-9._%+\-']*@[a-z0-9-]+(\.[a-z0-9-]+)+$")
 URL = r"https://[a-z0-9.-]+(/[a-z0-9._/-]*)?"
 PLACEHOLDER = re.compile(r"\b(your|example|change[- ]?me|todo)\b|[\[\]{}<>]", re.I)
+
+MIN_DAYS = 30  # days from the domain's first day to the first cold email
 
 DEFAULTS = {
     "live": False,
@@ -30,6 +32,10 @@ DEFAULTS = {
     "halt": {"bounces": 6, "complaints": 2, "missed_stops": 1},
     "never_send_from": [],
     "dnc_files": [],
+    # Every other tool that sends for you, so one stop counts everywhere. See README, "One stop list".
+    "stop_sync": {"only_sender": False, "name": "coldmail", "folder": "", "others": [], "max_age_hours": 24, "instantly": "", "instantly_key_env": "INSTANTLY_API_KEY"},
+    "regulated_audience": None,  # true for lending, insurance, health, crypto and the like
+    "providers": {},
     "local_model": "",
     "owner_tag": "owner",  # the name export-training writes for your own words
 }
@@ -81,6 +87,10 @@ class Config:
         self.root = Path(root)
         self.d = {**DEFAULTS, **data}
         self.d["halt"] = {**DEFAULTS["halt"], **data.get("halt", {})}
+        extra = set(data.get("stop_sync", {})) - set(DEFAULTS["stop_sync"])
+        if extra:
+            raise ConfigError(f"unknown setting in stop_sync: {', '.join(sorted(extra))}")
+        self.d["stop_sync"] = {**DEFAULTS["stop_sync"], **data.get("stop_sync", {})}
         self.data_dir = self.root / "data"
         self.tz = ZoneInfo(self.d["timezone"])
         self.mailboxes = self.d.get("mailboxes", [])
@@ -106,7 +116,7 @@ class Config:
         if unknown:
             raise ConfigError(f"unknown setting: {', '.join(sorted(unknown))}")
         seen = set()
-        named = [b.get("password_env") for b in self.mailboxes] + [self.d.get("unsubscribe", {}).get(k) for k in ("signing_key_env", "export_key_env")]
+        named = [b.get("password_env") for b in self.mailboxes] + [self.d.get("unsubscribe", {}).get(k) for k in ("signing_key_env", "export_key_env")] + [self.d["stop_sync"]["instantly_key_env"] or None]
         if any(n is not None and not re.fullmatch(r"[A-Z][A-Z0-9_]{2,60}", str(n)) for n in named):
             raise ConfigError("a setting ending in _env must hold the NAME of a variable, like COLDMAIL_BOX_1_PASSWORD, never the password")
         blocked = {d.lower() for d in self.d["never_send_from"]}
@@ -125,6 +135,8 @@ class Config:
                     raise ConfigError(f"a mailbox is missing its {side} host or port")
                 if server.get("security", "ssl") not in ("ssl", "starttls") and server["host"] not in LOCAL:
                     raise ConfigError("mail logins must use ssl or starttls")
+        if not self.d["ramp"] or self.d["ramp"][0][0] != 0 or self.d["ramp"] != sorted(self.d["ramp"]):
+            raise ConfigError("ramp must start at day 0 and go up")
         for start, cap in self.d["ramp"]:
             if start < 0 or cap < 0 or cap > 50:
                 raise ConfigError("ramp caps must be between 0 and 50 a day per mailbox")
@@ -156,9 +168,38 @@ class Config:
         for box in self.mailboxes:
             if not os.environ.get(box.get("password_env", "")):
                 out.append(f"mailbox {self.mailboxes.index(box) + 1}: its password variable is not set")
+            number = self.mailboxes.index(box) + 1
             try:
-                if date.fromisoformat(box["ready_after"]) > today:
-                    out.append(f"mailbox {self.mailboxes.index(box) + 1} is still aging until {box['ready_after']}")
-            except (KeyError, ValueError):
-                out.append(f"mailbox {self.mailboxes.index(box) + 1} needs a ready_after date (YYYY-MM-DD)")
+                ready, started = date.fromisoformat(box["ready_after"]), date.fromisoformat(box["started_on"])
+                if (ready - started).days < MIN_DAYS:
+                    out.append(f"mailbox {number}: ready_after must be at least {MIN_DAYS} days after started_on")
+                if max(ready, started + timedelta(days=MIN_DAYS)) > today:
+                    out.append(f"mailbox {number} is still aging until {max(ready, started + timedelta(days=MIN_DAYS))}")
+            except (KeyError, ValueError, TypeError):
+                out.append(f"mailbox {number} needs a started_on and a ready_after date (YYYY-MM-DD)")
+        out += self.provider_problems("mailbox", today)
+        if self.d["stop_sync"]["instantly"]:
+            out += self.provider_problems("instantly", today)
+        return out
+
+    def provider_problems(self, which: str, today: date) -> list[str]:
+        """The rules page was read, it allows this, and a regulated audience has a yes in writing."""
+        label = "your mailbox company" if which == "mailbox" else "Instantly"
+        p = self.d["providers"].get(which) or {}
+        out = []
+        if self.d["regulated_audience"] not in (True, False):
+            out.append("say if you write to a regulated field (regulated_audience: true or false)")
+        try:
+            age = (today - date.fromisoformat(p.get("rules_checked_on", ""))).days
+        except (ValueError, TypeError):
+            age = None
+        if not p.get("name") or not str(p.get("rules_url", "")).startswith("https://") or age is None or not 0 <= age <= 180 or p.get("allows_cold_email") is not True:
+            out.append(f"{label}: read its rules on cold email, then fill in providers.{which} (name, rules_url, rules_checked_on, allows_cold_email)")
+        if which == "mailbox" and p.get("needs_unsubscribe_link") is True and self.d.get("unsubscribe", {}).get("mode") != "link":
+            out.append(f"{label} wants an unsubscribe link in each email, so set up the page in unsubscribe/ and set mode to link")
+        if self.d["regulated_audience"] is True:
+            try:
+                date.fromisoformat(p.get("written_yes_on", ""))
+            except (ValueError, TypeError):
+                out.append(f"{label}: you write to a regulated field, so get a yes in writing and set written_yes_on")
         return out

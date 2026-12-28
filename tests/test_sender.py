@@ -559,6 +559,7 @@ class Lists(Base):
         self.assertEqual({r[0] for r in rows[1:]}, {"pat@realty.test", "bad.test"})
 
     def test_instantly_export_hands_people_over(self):
+        self.instantly()
         self.person(); self.draft(); self.person("z@z.test"); self.draft("z@z.test"); people.block(self.con, NOW, "z@z.test", "x")
         out = self.root / "i.csv"
         self.assertEqual(report.export_instantly(self.con, self.cfg, out, NOW)["written"], 1)
@@ -566,6 +567,7 @@ class Lists(Base):
         self.assertEqual(self.sent, [])
 
     def test_instantly_export_carries_the_follow_up(self):
+        self.instantly()
         self.person(); self.draft(); self.draft(step=2, body="Last one from me. A tip: ask who is waiting on you.")
         out = self.root / "i.csv"
         self.assertEqual(report.export_instantly(self.con, self.cfg, out, NOW), {"written": 1, "with_follow_up": 1, "left_out": 0})
@@ -573,6 +575,7 @@ class Lists(Base):
         self.assertEqual(self.con.execute("SELECT COUNT(*) FROM drafts WHERE status='approved'").fetchone()[0], 0)
 
     def test_instantly_export_leaves_out_what_our_sender_would_refuse(self):
+        self.instantly()
         out = self.root / "i.csv"
         self.person(); self.draft(); self.draft(step=2, approve=False)
         self.assertEqual(report.export_instantly(self.con, self.cfg, out, NOW)["left_out"], 1)  # follow-up not approved
@@ -582,6 +585,7 @@ class Lists(Base):
         self.assertEqual(report.export_instantly(self.con, self.cfg, out, NOW)["left_out"], 1)  # not the approved text
 
     def test_stops_are_pulled_in_before_people_are_handed_over(self):
+        self.instantly()
         cid = self.person(); self.draft()
         uid = self.con.execute("SELECT unsub_id FROM contacts WHERE id=?", (cid,)).fetchone()[0]
         run.pull_stops(self.con, self.cfg, NOW, fetch=lambda cfg: [uid])
@@ -590,6 +594,7 @@ class Lists(Base):
             run.pull_stops(self.con, self.cfg, NOW, fetch=lambda cfg: 1 / 0)
 
     def test_a_stop_holds_the_whole_company(self):
+        self.instantly()
         self.person(); self.person("kim@realty.test"); self.draft(); self.go(); self.draft("kim@realty.test")
         self.reply("Do not contact anyone at our company"); self.go(NOW + timedelta(hours=1))
         self.assertEqual(len(self.sent), 1)
@@ -601,6 +606,7 @@ class Lists(Base):
         self.assertTrue(people.is_blocked(self.con, "kim@realty.test") and people.is_blocked(self.con, "pat@realty.test"))
 
     def test_export_never_overwrites_or_changes_text(self):
+        self.instantly()
         out = self.root / "i.csv"; out.write_text("old list")
         with self.assertRaises(ConfigError):
             report.export_instantly(self.con, self.cfg, out, NOW)

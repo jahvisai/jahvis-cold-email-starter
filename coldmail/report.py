@@ -18,6 +18,7 @@ from .db import get_state, iso, parse
 from .drafts import approval_hash
 from .config import ConfigError
 from .people import company_is_taken, is_blocked
+from .stops import held
 
 
 def report(con, cfg, now) -> str:
@@ -35,6 +36,8 @@ def report(con, cfg, now) -> str:
         f"Emails nobody could read (look in the mailbox): {events('unreadable')}",
         f"Bounces or complaints that match nobody we emailed: {events('unmatched_bounce_hard') + events('unmatched_complaint')}",
         f"Emailed after a stop: {events('missed_stop')} (sending stops at {cfg['halt']['missed_stops']})",
+        f"Stops from an unknown address, for you to match (run stops): {one('SELECT COUNT(*) FROM stop_review WHERE done_at IS NULL')}",
+        f"Stop lists last synced (UTC): {get_state(con, 'stops_synced', 'never')}",
         f"Waiting for your approval: {one('SELECT COUNT(*) FROM drafts WHERE status=?', 'draft')}",
         f"Approved and waiting to go out: {one('SELECT COUNT(*) FROM drafts WHERE status=?', 'approved')}",
         f"Last time every inbox was read (UTC): {get_state(con, 'last_read', 'never')}",
@@ -60,7 +63,7 @@ def _dig(name, kind):
         return _web_dns(name, kind)
     done = subprocess.run(["dig", "+short", "+time=5", "+tries=2", kind, name], capture_output=True, text=True, timeout=30)
     if done.returncode:
-        raise OSError("the DNS lookup failed")
+        return _web_dns(name, kind)
     return [line.replace('" "', "").strip('"') for line in done.stdout.splitlines() if line.strip()]
 
 
@@ -114,6 +117,11 @@ def export_instantly(con, cfg, path: Path, now) -> dict:
     counts = {"written": 0, "with_follow_up": 0, "left_out": 0}
     risky = lambda *texts: any((t or "")[:1] in ("=", "+", "-", "@") for t in texts)  # a spreadsheet would run it as a formula
     as_approved = lambda d: d["status"] == "approved" and approval_hash(con, cfg, d["id"]) == d["approved_hash"]
+    if not cfg["stop_sync"]["instantly"]:
+        raise ConfigError("Instantly will send too, so set stop_sync.instantly to api or file first")
+    rules = cfg.provider_problems("instantly", now.astimezone(cfg.tz).date())
+    if rules:
+        raise ConfigError("; ".join(rules))
     if Path(path).exists():
         raise ConfigError("that file already exists. Pick a new name, so the last list is not lost")
     with open(path, "x", newline="", encoding="utf-8") as handle:
@@ -124,7 +132,7 @@ def export_instantly(con, cfg, path: Path, now) -> dict:
                              " JOIN contacts c ON c.id=d.contact_id WHERE d.step=1 AND d.status='approved' ORDER BY d.id").fetchall():
             old = not r["checked_at"] or now - parse(r["checked_at"]) > timedelta(days=cfg["verified_max_age_days"])
             second = con.execute("SELECT * FROM drafts WHERE contact_id=? AND step=2 AND status IN ('draft','approved')", (r["contact_id"],)).fetchone()
-            if (r["check_result"] != "ok" or old or r["person"] != "new" or is_blocked(con, r["email"]) or not as_approved(r)
+            if (r["check_result"] != "ok" or old or r["person"] != "new" or held(con, r["contact_id"]) or is_blocked(con, r["email"]) or not as_approved(r)
                     or company_is_taken(con, r["contact_id"], r["email"])
                     or risky(r["first_name"], r["last_name"], r["company"], r["subject"], r["body"], second["body"] if second else "")
                     or (second and not as_approved(second))):  # a follow-up nobody approved would be lost without a word

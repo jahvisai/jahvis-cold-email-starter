@@ -16,7 +16,9 @@ from .db import event, get_state, halt, iso, parse, set_state
 from .drafts import approval_hash
 from .inbox import check_limits, open_imap, read_mailbox
 from .message import build
-from .people import ListError, block, company_is_taken, export_blocked, is_blocked, sync_dnc_files
+from .people import ListError, block, company_is_taken, is_blocked
+from .stops import held
+from . import sync, warmup
 
 
 class Busy(Exception):
@@ -103,9 +105,7 @@ def in_window(cfg, now) -> bool:
 
 
 def cap_for(con, cfg, box, now) -> int:
-    first = con.execute("SELECT MIN(sent_at) s FROM drafts WHERE mailbox=? AND status IN ('sent','sending','unknown')", (box["email"],)).fetchone()["s"]
-    age = (now.astimezone(cfg.tz).date() - parse(first).astimezone(cfg.tz).date()).days if first else 0
-    return max((cap for start, cap in cfg["ramp"] if start <= age), default=0)
+    return warmup.cap(con, cfg, box["email"], now)
 
 
 def sent_today(con, cfg, now, box=None) -> int:
@@ -114,7 +114,8 @@ def sent_today(con, cfg, now, box=None) -> int:
     args = [start, end]
     if box:
         sql, args = sql + " AND mailbox=?", args + [box["email"]]
-    return con.execute(sql, args).fetchone()["n"]
+    n = con.execute(sql, args).fetchone()["n"]
+    return n + warmup.other_mail_today(con, box["email"], start, end) if box else n
 
 
 def business_days_between(cfg, then, now) -> int:
@@ -147,6 +148,8 @@ def why_not(con, cfg, draft, person, first, now) -> str | None:
         return "on the do-not-contact list"
     if person["status"] != ("new" if draft["step"] == 1 else "active"):
         return "the person is " + person["status"]
+    if held(con, person["id"], draft["step"], person["status"]):
+        return "a stop came in and we are not sure who it is from. Run stops"
     if person["paused_until"] and parse(person["paused_until"]) > now:
         return "paused (away, or a soft bounce)"
     if person["check_result"] != "ok" or not person["checked_at"]:
@@ -281,7 +284,7 @@ def alert(cfg, text):
             pass
 
 
-def pull_stops(con, cfg, now, imap=open_imap, fetch=fetch_unsubs):
+def pull_stops(con, cfg, now, imap=open_imap, fetch=fetch_unsubs, instantly=None):
     """Every stop we can know about, before people are handed to another sender. Any failure raises, and nothing is handed over."""
     used = {r["mailbox"] for r in con.execute("SELECT DISTINCT mailbox FROM drafts WHERE mailbox IS NOT NULL")}
     try:
@@ -289,15 +292,14 @@ def pull_stops(con, cfg, now, imap=open_imap, fetch=fetch_unsubs):
             if box["email"] in used:  # a mailbox that never sent has no replies to read
                 read_mailbox(con, cfg, box, now, imap)
         sync_unsubs(con, cfg, now, fetch)
-        sync_dnc_files(con, cfg, now)
+        sync.sync_all(con, cfg, now, instantly)
     except (ListError, ConfigError):
         raise
     except Exception as exc:  # noqa: BLE001
         raise ConfigError(f"stops could not be read ({type(exc).__name__}), so nobody was handed over") from exc
-    export_blocked(con, cfg.data_dir / "do-not-contact.csv")
 
 
-def run_once(con, cfg, now=None, send=False, imap=open_imap, smtp=open_smtp, fetch=fetch_unsubs) -> dict:
+def run_once(con, cfg, now=None, send=False, imap=open_imap, smtp=open_smtp, fetch=fetch_unsubs, instantly=None) -> dict:
     """send=False reads and reports only. Real email needs send=True AND every check below."""
     clock = (lambda: now) if isinstance(now, datetime) else now or (lambda: datetime.now(timezone.utc))
     now = clock()
@@ -311,8 +313,7 @@ def run_once(con, cfg, now=None, send=False, imap=open_imap, smtp=open_smtp, fet
             for kind, n in read_mailbox(con, cfg, box, now, imap).items():
                 out["read"][kind] = out["read"].get(kind, 0) + n
         sync_unsubs(con, cfg, now, fetch)
-        sync_dnc_files(con, cfg, now)
-        export_blocked(con, cfg.data_dir / "do-not-contact.csv")
+        sync.sync_all(con, cfg, now, instantly)
         set_state(con, "last_read", iso(now))
         set_state(con, "read_failed", None)
     except Exception as exc:  # noqa: BLE001 - any failure here means we may have missed a stop, so nothing is sent
@@ -340,7 +341,7 @@ def run_once(con, cfg, now=None, send=False, imap=open_imap, smtp=open_smtp, fet
         if now - began > timedelta(minutes=10):
             out["why"].append("reading was more than 10 minutes ago, so the next run reads again first")
             break
-        if sent_today(con, cfg, now) >= cfg["daily_total"]:
+        if sent_today(con, cfg, now) >= warmup.total(con, cfg):
             out["why"].append("today's total is reached")
             break
         if sent_today(con, cfg, now, box) >= cap_for(con, cfg, box, now):
@@ -350,6 +351,13 @@ def run_once(con, cfg, now=None, send=False, imap=open_imap, smtp=open_smtp, fet
         if last and now - parse(last) < timedelta(minutes=cfg["min_gap_minutes"]):
             out["why"].append("a mailbox sent one a few minutes ago")
             continue
+        try:  # once more, right before the email: another tool may have taken a stop a minute ago
+            sync_unsubs(con, cfg, now, fetch)
+            sync.sync_all(con, cfg, now, instantly)
+        except Exception as exc:  # noqa: BLE001
+            event(con, now, "read_failed", None, type(exc).__name__)
+            out["why"].append(f"the stop lists could not be read ({exc if isinstance(exc, (ListError, ConfigError)) else type(exc).__name__}), so nothing more was sent")
+            break
         result = send_one(con, cfg, box, now, smtp)
         if result == "sent":
             out["sent"] += 1
@@ -370,6 +378,10 @@ def blockers(con, cfg, now) -> list[str]:
         out.append("sending is stopped: " + get_state(con, "halt"))
     if not inbox_test_ok(con, cfg, now):
         out.append("the inbox test has not passed (8 of 10 in the inbox) for every mailbox in the last month")
+    out += sync.problems(con, cfg, now) + warmup.problems(con, cfg, now)
+    for number, box in enumerate(cfg.mailboxes, 1):
+        if box.get("no_spam_folder") is not True and not get_state(con, "spam_folder:" + box["email"]):
+            out.append(f"mailbox {number}: its spam folder was not found yet. Do a practice run, or add the folder to spam_folders")
     if not in_window(cfg, now):
         out.append("it is outside your sending hours")
     return out

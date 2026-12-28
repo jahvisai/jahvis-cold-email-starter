@@ -16,17 +16,25 @@
     "export_key_env": "COLDMAIL_EXPORT_KEY"
   },
   "never_send_from": ["your-main-domain.com"],
+  "stop_sync": {"only_sender": false, "name": "coldmail", "folder": "", "others": [], "max_age_hours": 24, "instantly": "", "instantly_key_env": "INSTANTLY_API_KEY"},
   "dnc_files": [],
+  "regulated_audience": null,
+  "providers": {
+    "mailbox": {"name": "", "rules_url": "", "rules_checked_on": "", "allows_cold_email": false, "needs_unsubscribe_link": false, "written_yes_on": ""}
+  },
   "seed_inboxes": [],
   "local_model": "",
   "mailboxes": [
     {
       "email": "you@your-sending-domain.com",
       "password_env": "COLDMAIL_BOX_1_PASSWORD",
+      "started_on": "2027-01-04",
       "ready_after": "2027-02-08",
       "smtp": {"host": "smtp.your-mailbox-company.com", "port": 465, "security": "ssl"},
       "imap": {"host": "imap.your-mailbox-company.com", "port": 993, "security": "ssl"},
-      "folders": ["INBOX"]
+      "folders": ["INBOX"],
+      "spam_folders": [],
+      "no_spam_folder": false
     }
   ]
 }

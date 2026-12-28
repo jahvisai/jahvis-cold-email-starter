@@ -117,13 +117,16 @@ def sync_dnc_files(con, cfg, now) -> int:
 
 
 def export_blocked(con, path: Path) -> None:
+    write_list(path, con.execute("SELECT value, reason, at FROM blocked ORDER BY at, value"))
+
+
+def write_list(path: Path, rows) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_suffix(".tmp")
+    temp = path.with_suffix(f".{os.getpid()}.tmp")
     with open(temp, "w", newline="", encoding="utf-8") as handle:
         writer = csv.writer(handle)
         writer.writerow(["address_or_domain", "reason", "date_added_utc"])
-        for row in con.execute("SELECT * FROM blocked ORDER BY at, value"):
-            writer.writerow([row["value"], row["reason"], row["at"]])
+        writer.writerows(tuple(row) for row in rows)
     os.chmod(temp, 0o600)
     os.replace(temp, path)
 

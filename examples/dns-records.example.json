@@ -1,0 +1,5 @@
+[
+  {"type": "MX", "name": "@", "content": "mx.your-mailbox-company.com", "priority": 10},
+  {"type": "TXT", "name": "@", "content": "v=spf1 include:spf.your-mailbox-company.com ~all"},
+  {"type": "TXT", "name": "s1._domainkey", "content": "v=DKIM1; k=rsa; p=[THE LONG KEY FROM YOUR MAILBOX COMPANY]"}
+]
