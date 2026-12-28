@@ -5,12 +5,17 @@ import csv
 import json
 import os
 import re
+import shutil
 import subprocess
+import urllib.parse
+import urllib.request
 import uuid
 from pathlib import Path
 
-from .config import domain_of
-from .db import get_state, iso
+from datetime import timedelta
+
+from .db import get_state, iso, parse
+from .drafts import approval_hash
 from .people import is_blocked
 
 
@@ -38,7 +43,20 @@ def report(con, cfg, now) -> str:
     return "\n".join(lines)
 
 
+def _web_dns(name, kind):
+    """For computers without the dig program: ask Google's public DNS page."""
+    url = "https://dns.google/resolve?" + urllib.parse.urlencode({"name": name, "type": kind})
+    with urllib.request.urlopen(url, timeout=30) as res:
+        data = json.load(res)
+    if data.get("Status") not in (0, 3):  # 3 means the name does not exist
+        raise OSError("the DNS lookup failed")
+    want = {"TXT": 16, "MX": 15}[kind]
+    return [a["data"].replace('" "', "").strip('"') for a in data.get("Answer", []) if a.get("type") == want]
+
+
 def _dig(name, kind):
+    if not shutil.which("dig"):
+        return _web_dns(name, kind)
     done = subprocess.run(["dig", "+short", "+time=5", "+tries=2", kind, name], capture_output=True, text=True, timeout=30)
     if done.returncode:
         raise OSError("the DNS lookup failed")
@@ -60,20 +78,21 @@ def check_domain(host: str, selector: str, dig=_dig) -> list[tuple[str, bool, st
 
 def training_records(con, cfg, private_removed=False):
     """Every part says who wrote it. The training folder decides what may be used. Nothing is relabelled here."""
-    who = {"owner": "eli"}
+    me = cfg["owner_tag"]
+    who = {"owner": me}
     def record(key, task, parts, by_owner=None):
         return {"id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"coldmail:{task}:{key}")), "created_at": "", "system": "cold-email", "task": task,
-                "parts": parts, "private_removed": private_removed, "verdict": by_owner, "verdict_by": "eli" if by_owner else None}
+                "parts": parts, "private_removed": private_removed, "verdict": by_owner, "verdict_by": me if by_owner else None}
     for r in con.execute("SELECT * FROM inbound WHERE kind IN ('reply','stop') AND contact_id IS NOT NULL AND label IS NOT NULL"):
-        by = "eli" if r["label_by"] == "owner" else "open_model"
+        by = me if r["label_by"] == "owner" else "open_model"
         rec = record(f"{r['mailbox']}{r['message_key']}", "reply-sort", [
             {"role": "input", "author": "customer", "detail": "", "text": r["text"]},
-            {"role": "label", "author": by, "detail": "" if by == "eli" else r["label_by"], "text": r["label"]}])
+            {"role": "label", "author": by, "detail": "" if by == me else r["label_by"], "text": r["label"]}])
         yield {**rec, "created_at": r["at"]}
     for r in con.execute("SELECT * FROM drafts WHERE status IN ('sent','rejected','unknown')"):
         author = who.get(r["author"], r["author"])
         parts = [{"role": "output", "author": author, "detail": "", "text": r["subject"] + "\n\n" + r["body"]}]
-        if author != "eli":  # the owner's own writing stands alone, without text from someone's web page
+        if author != me:  # the owner's own writing stands alone, without text from someone's web page
             parts.insert(0, {"role": "input", "author": "other_tool", "detail": "public web page", "text": r["fact"] or ""})
         rec = record(str(r["message_id"] or r["id"]), "email-write", parts, "no" if r["status"] == "rejected" else "yes")
         yield {**rec, "created_at": r["created_at"]}
@@ -89,22 +108,29 @@ def write_training(con, cfg, path: Path, private_removed=False) -> int:
     return n
 
 
-def export_instantly(con, cfg, path: Path, now) -> int:
-    """For the version run in Instantly: approved first emails to checked people who are not blocked."""
-    n = 0
+def export_instantly(con, cfg, path: Path, now) -> dict:
+    """For the version run in Instantly. Same checks as our own sender. Call it only after stops were pulled in."""
+    counts = {"written": 0, "with_follow_up": 0, "left_out": 0}
+    safe = lambda v: "'" + v if (v or "")[:1] in ("=", "+", "-", "@") else (v or "")
+    as_approved = lambda d: d["status"] == "approved" and approval_hash(con, cfg, d["id"]) == d["approved_hash"]
     with open(path, "w", newline="", encoding="utf-8") as handle:
         os.chmod(path, 0o600)
         writer = csv.writer(handle)
-        writer.writerow(["email", "first_name", "last_name", "company_name", "subject_line", "email_body"])
-        for r in con.execute("SELECT d.*, c.email, c.first_name, c.last_name, c.company, c.check_result, c.status AS person FROM drafts d"
+        writer.writerow(["email", "first_name", "last_name", "company_name", "subject_line", "email_body", "follow_up_body"])
+        for r in con.execute("SELECT d.*, c.email, c.first_name, c.last_name, c.company, c.check_result, c.checked_at, c.status AS person FROM drafts d"
                              " JOIN contacts c ON c.id=d.contact_id WHERE d.step=1 AND d.status='approved' ORDER BY d.id").fetchall():
-            if r["check_result"] != "ok" or r["person"] != "new" or is_blocked(con, r["email"]):
+            old = not r["checked_at"] or now - parse(r["checked_at"]) > timedelta(days=cfg["verified_max_age_days"])
+            second = con.execute("SELECT * FROM drafts WHERE contact_id=? AND step=2 AND status IN ('draft','approved')", (r["contact_id"],)).fetchone()
+            if (r["check_result"] != "ok" or old or r["person"] != "new" or is_blocked(con, r["email"]) or not as_approved(r)
+                    or (second and not as_approved(second))):  # a follow-up nobody approved would be lost without a word
+                counts["left_out"] += 1
                 continue
-            safe = lambda v: "'" + v if (v or "")[:1] in ("=", "+", "-", "@") else (v or "")
-            writer.writerow([r["email"], safe(r["first_name"]), safe(r["last_name"]), safe(r["company"]), safe(r["subject"]), safe(r["body"])])
+            writer.writerow([r["email"], safe(r["first_name"]), safe(r["last_name"]), safe(r["company"]), safe(r["subject"]), safe(r["body"]),
+                             safe(second["body"]) if second else ""])
             # Handed over: this sender must never also email them.
-            con.execute("UPDATE drafts SET status='cancelled' WHERE id=?", (r["id"],))
+            con.execute("UPDATE drafts SET status='cancelled' WHERE contact_id=? AND status IN ('draft','approved')", (r["contact_id"],))
             con.execute("UPDATE contacts SET status='handed to Instantly' WHERE id=?", (r["contact_id"],))
             con.execute("INSERT INTO events(at,kind,contact_id,detail) VALUES(?,?,?,?)", (iso(now), "handed_over", r["contact_id"], "Instantly"))
-            n += 1
-    return n
+            counts["written"] += 1
+            counts["with_follow_up"] += bool(second)
+    return counts

@@ -30,11 +30,24 @@ DEFAULTS = {
     "never_send_from": [],
     "dnc_files": [],
     "local_model": "",
+    "owner_tag": "owner",  # the name export-training writes for your own words
 }
 
 
 class ConfigError(Exception):
     pass
+
+
+def load_env_file(root: Path) -> None:
+    """Reads NAME=value lines from .env in the same folder. A value already set on the computer wins."""
+    path = Path(root) / ".env"
+    if not path.exists():
+        return
+    for line in path.read_text().splitlines():
+        name, eq, value = line.strip().partition("=")
+        value = value.strip().strip("'\"")
+        if eq and value and re.fullmatch(r"[A-Z][A-Z0-9_]{2,60}", name.strip()):
+            os.environ.setdefault(name.strip(), value)
 
 
 def secret(name: str) -> str:

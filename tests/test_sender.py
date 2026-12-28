@@ -6,6 +6,7 @@ import json
 import os
 import smtplib
 import socketserver
+import tempfile
 import threading
 import time
 import unittest
@@ -13,9 +14,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import timedelta
+from pathlib import Path
 
 from coldmail import cli, db, drafts, inbox, people, report, review, run
-from coldmail.config import Config, ConfigError
+from coldmail.config import Config, ConfigError, load_env_file
 
 from .helpers import BODY, NOW, Base, FakeIMAP, FakeSMTP, settings
 
@@ -262,6 +264,18 @@ class Reading(Base):
         for text in ("STOP", "Unsubscribe", "No.", "please take me off your list", "Lose my email.", "Kindly refrain from any further correspondence.",
                      "Appreciate the note, but I'd rather not receive these.", "Don't email me again", "opt me out", "Reported.", "This is spam."):
             self.assertEqual(self.kind(text), "stop", text)
+
+    def test_spanish(self):
+        for text in ("No me escribas m\u00e1s", "Baja", "Por favor dame de baja", "No quiero recibir estos correos", "Qu\u00edtame de la lista", "No, gracias", "Dejen de enviar esto"):
+            self.assertEqual(self.kind(text, headers="Content-Type: text/plain; charset=utf-8\r\n"), "stop", text)
+        for text in ("S\u00ed, env\u00edamelo", "Me interesa, no me llamo Pat pero mando el correo", "El precio es m\u00e1s bajo?"):
+            self.assertEqual(self.kind(text, headers="Content-Type: text/plain; charset=utf-8\r\n"), "reply", text)
+
+    def test_folder_names(self):
+        class Box:
+            def list(self): return "OK", [b'(\\HasNoChildren) "/" "INBOX"', b'(\\Junk) "/" "Junk Email"', b'() "." Spam']
+            def logout(self): pass
+        self.assertEqual(inbox.folder_names({}, lambda b: Box()), ["INBOX", "Junk Email", "Spam"])
 
     def test_not_stops(self):
         for text in ("Stop by my inbox anytime with that blueprint, I want it.", "Sure, send it over.", "I can't stop losing track of who I owe a reply. Yes please.",
@@ -545,7 +559,41 @@ class Lists(Base):
     def test_instantly_export_hands_people_over(self):
         self.person(); self.draft(); self.person("z@z.test"); self.draft("z@z.test"); people.block(self.con, NOW, "z@z.test", "x")
         out = self.root / "i.csv"
-        self.assertEqual(report.export_instantly(self.con, self.cfg, out, NOW), 1)
+        self.assertEqual(report.export_instantly(self.con, self.cfg, out, NOW)["written"], 1)
+        self.go()
+        self.assertEqual(self.sent, [])
+
+    def test_instantly_export_carries_the_follow_up(self):
+        self.person(); self.draft(); self.draft(step=2, body="Last one from me. A tip: ask who is waiting on you.")
+        out = self.root / "i.csv"
+        self.assertEqual(report.export_instantly(self.con, self.cfg, out, NOW), {"written": 1, "with_follow_up": 1, "left_out": 0})
+        self.assertIn("Last one from me", out.read_text())
+        self.assertEqual(self.con.execute("SELECT COUNT(*) FROM drafts WHERE status='approved'").fetchone()[0], 0)
+
+    def test_instantly_export_leaves_out_what_our_sender_would_refuse(self):
+        out = self.root / "i.csv"
+        self.person(); self.draft(); self.draft(step=2, approve=False)
+        self.assertEqual(report.export_instantly(self.con, self.cfg, out, NOW)["left_out"], 1)  # follow-up not approved
+        self.con.execute("DELETE FROM drafts WHERE step=2")
+        self.assertEqual(report.export_instantly(self.con, self.cfg, out, NOW + timedelta(days=31))["left_out"], 1)  # old check
+        self.con.execute("UPDATE drafts SET body='changed'")
+        self.assertEqual(report.export_instantly(self.con, self.cfg, out, NOW)["left_out"], 1)  # not the approved text
+
+    def test_stops_are_pulled_in_before_people_are_handed_over(self):
+        cid = self.person(); self.draft()
+        uid = self.con.execute("SELECT unsub_id FROM contacts WHERE id=?", (cid,)).fetchone()[0]
+        run.pull_stops(self.con, self.cfg, NOW, fetch=lambda cfg: [uid])
+        self.assertEqual(report.export_instantly(self.con, self.cfg, self.root / "i.csv", NOW)["written"], 0)
+        with self.assertRaises(ConfigError):
+            run.pull_stops(self.con, self.cfg, NOW, fetch=lambda cfg: 1 / 0)
+
+    def test_follow_up_is_short(self):
+        self.assertTrue(drafts.problems("hi", "word " * 61, 2, 120))
+        self.assertEqual(drafts.problems("hi", "word " * 61, 1, 120), [])
+
+    def test_new_unsubscribe_page_needs_a_new_yes(self):
+        self.person(); self.draft()
+        self.cfg["unsubscribe"]["url"] = "https://other.test"
         self.go()
         self.assertEqual(self.sent, [])
 
@@ -652,6 +700,15 @@ class RealWire(Base):
     def test_no_plain_text_login_to_a_real_host(self):
         with self.assertRaises(ConfigError):
             Config(settings(mailboxes=[{**settings()["mailboxes"][0], "smtp": {"host": "smtp.x.test", "port": 25, "security": "none"}}]), self.root)
+
+
+class EnvFile(unittest.TestCase):
+    def test_reads_env_but_the_computer_wins(self):
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, ".env").write_text("# note\nT_ONE_X='abc=1'\nT_TWO_X=from-file\nT_EMPTY_X=\nbad name=1\n")
+            os.environ["T_TWO_X"] = "from-computer"
+            load_env_file(Path(d))
+            self.assertEqual((os.environ.pop("T_ONE_X"), os.environ.pop("T_TWO_X"), os.environ.get("T_EMPTY_X")), ("abc=1", "from-computer", None))
 
 
 class Domain(unittest.TestCase):

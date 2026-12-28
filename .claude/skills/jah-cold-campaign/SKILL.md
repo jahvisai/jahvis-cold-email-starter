@@ -17,8 +17,11 @@ Ask only what `target.md` does not already answer. Never fill in an answer yours
 4. How many good leads? Suggest 20 for a first campaign.
 5. Who must never be emailed? Customers, competitors, big chains, friends.
 6. What do you offer, what can you give free, and what proof is real?
+7. What do you NOT do? This list stops false promises later.
 
-Say it back in one short paragraph. Wait for a yes. Save it as `target.md`.
+Say it back in one short paragraph. Wait for a yes. Save it as `target.md` (shape: `examples/target.example.md`).
+
+Test it on 5 real companies the owner knows, 3 good fits and 2 bad ones. Say yes or no for each, with the reason. If one is wrong, fix the target first.
 
 ## 2. Pick the reasons to write now
 
@@ -37,13 +40,15 @@ Run `jah-cold-email-writer` on people who passed the address check.
 ## 5. Load as drafts
 
 - Own sender: `add-people`, `add-checks`, `add-drafts`, then ask the owner to run `review`.
-- Instantly: after the owner approves in `review`, run `export-instantly`. The campaign stays paused until the owner turns it on.
+- Instantly: after the owner approves both emails in `review`, run `export-instantly`. It writes the follow-up too, in `follow_up_body`. The campaign stays paused until the owner turns it on.
 
 ## 6. Show the count
 
 Every person must be in exactly one row, and the rows must add up.
 
-| Found | Wrong title or company | Second person at the same firm | No address, or only a hidden or shared one | Address at another business | Address failed the check | No true fact | Drafts ready |
-|---|---|---|---|---|---|---|---|
+| Found | Wrong title or company | Unsure, or the site did not open | Second person at the same firm | No address, or only a hidden or shared one | Address at another business | Address failed the check | No true fact | Drafts ready |
+|---|---|---|---|---|---|---|---|---|
 
-Then name anything in the target you could not check, and the next step for the owner. Save the count in `campaigns/<date>-<name>.md` so the next run can use the same target and skip everyone already seen.
+Then name anything in the target you could not check, and the next step for the owner. Three yeses, never one: yes to the list, yes to each email, yes to turning sending on.
+
+Save the count in `campaigns/<date>-<name>.md` so the next run can use the same target and skip everyone already seen.

@@ -10,8 +10,8 @@
     "ad_notice": "This is a business offer from [YOUR COMPANY]."
   },
   "unsubscribe": {
-    "mode": "link",
-    "url": "https://[YOUR UNSUBSCRIBE PAGE]",
+    "mode": "reply",
+    "url": "",
     "signing_key_env": "COLDMAIL_SIGNING_KEY",
     "export_key_env": "COLDMAIL_EXPORT_KEY"
   },

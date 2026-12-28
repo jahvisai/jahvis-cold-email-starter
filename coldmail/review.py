@@ -23,7 +23,8 @@ def page(con, cfg, key, note="") -> str:
     e = lambda x: html.escape(str(x or ""), quote=True)
     rows = con.execute("SELECT d.*, c.email, c.first_name, c.last_name, c.company, c.city FROM drafts d JOIN contacts c ON c.id=d.contact_id"
                        " WHERE d.status='draft' ORDER BY d.id LIMIT 25").fetchall()
-    out = [f"<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content='width=device-width'><title>Emails to approve</title><style>{STYLE}</style><main><h1>{len(rows)} emails to approve</h1>",
+    waiting = con.execute("SELECT COUNT(*) FROM drafts WHERE status='draft'").fetchone()[0]
+    out = [f"<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content='width=device-width'><title>Emails to approve</title><style>{STYLE}</style><main><h1>{waiting} emails to approve</h1>{'<p>This page shows the first 25. Load it again for the rest.</p>' if waiting > len(rows) else ''}",
            "<p>Approve lets the sender mail this exact text, later, inside your daily limit. Skip means it is never sent. To take back an approval, use the button at the bottom of this page before it goes out.</p>"]
     if note:
         out.append(f"<p class=note role=status>{e(note)}</p>")

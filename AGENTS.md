@@ -16,10 +16,11 @@ You are helping the owner send a few careful cold emails. Read README.md first.
 1. `python3 -m coldmail init`, then fill in `config.json` with the owner: name, company, postal address, the business offer line, hours.
 2. Mailbox company: read its rules on cold email with the owner before they pay. Save the page address and the date.
 3. Domain records: `check-domain`. All four must pass.
-4. Unsubscribe page: `unsubscribe/`. Copy `wrangler.example.toml` to `wrangler.toml`, make the KV store, set the two secrets, deploy. The owner says yes before you deploy.
-5. Leave the domain for about 4 weeks. Set `ready_after` to that date.
-6. `inbox-test send`, look in at least 10 of the owner's own inboxes, then `inbox-test record`.
-7. `doctor` until it says everything is ready.
+4. Spam folder: run `folders` and add its name to `folders` in `config.json`, so a stop there is read.
+5. Optional unsubscribe page, only when the owner wants a link or the mailbox company asks for one: `unsubscribe/`. Copy `wrangler.example.toml` to `wrangler.toml`, make the KV store, set the two secrets, deploy. The owner says yes before you deploy.
+6. Leave the domain for about 4 weeks. Real mail with people who know the owner is fine. No cold email, no fake chats. Set `ready_after` to that date.
+7. `inbox-test send`, look in at least 10 of the owner's own inboxes, then `inbox-test record`.
+8. `doctor` until it says everything is ready.
 
 ## Skills in this folder
 

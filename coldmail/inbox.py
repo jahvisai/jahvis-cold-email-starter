@@ -24,7 +24,12 @@ STOP = re.compile(
     r"|delete my|cease|refrain from|rather not (receive|get|hear)|not (wish|want) to (receive|get|hear)|leave me alone"
     r"|reported|report(ing)? (you|this)|this is spam)\b"
     r"|^[ \t]*(please )?(stop|remove)( thanks| thank you| please)?[ \t\r.!]*$", re.I | re.M)
-BARE_NO = re.compile(r"^[ \t]*no( thanks| thank you)?[ \t\r.!]*$", re.I | re.M)
+# Spanish, because many US readers answer in it. A missed stop is the worst mistake this program can make.
+STOP_ES = re.compile(
+    r"\bno (me|nos) (vuelvas? a )?(escrib|contact|env[i\u00ed]|mand)\w*|\bno me llame[ns]?\b|\b(d[ae]r?(me|nos)|d[e\u00e9]n?(me|nos)) de baja\b|\bdarme de baja\b"
+    r"|\bno (quiero|deseo) (recibir|m[a\u00e1]s)\b|\bno m[a\u00e1]s (correos|mensajes|emails?)\b|\b(qu[i\u00ed]t|elim[i\u00ed]n|b[o\u00f3]rr|s[a\u00e1]qu)[ae]n?(me|nos)\b"
+    r"|\bdej[ae]n? de (escribir|enviar|mandar|contactar)\w*|^[ \t]*(baja|alto|cancelar)[ \t\r.!]*$", re.I | re.M)
+BARE_NO = re.compile(r"^[ \t]*no,?( thanks| thank you| gracias)?[ \t\r.!]*$", re.I | re.M)
 AWAY = re.compile(r"\b(out of (the )?office|automatic reply|auto-?reply|autoreply|on vacation|on leave|away from my desk|ooo)\b", re.I)
 GONE = re.compile(r"\b(no longer (works?|with|employed|at)|has left the (company|firm))\b", re.I)
 QUOTE = re.compile(r"^\s*(>|on .{5,200}wrote:\s*$|-{2,}\s*original message|from:\s|_{8,})", re.I)
@@ -82,6 +87,10 @@ def body_text(msg) -> str:
     return _html_to_text(text) if part.get_content_type() == "text/html" else text
 
 
+def says_stop(text) -> bool:
+    return bool(STOP.search(text) or STOP_ES.search(text))
+
+
 def classify(msg, raw=b"") -> tuple[str, str]:
     """Returns (kind, text). kind: complaint, bounce_hard, bounce_soft, stop, gone, away or reply."""
     ctype = msg.get_content_type()
@@ -104,7 +113,7 @@ def classify(msg, raw=b"") -> tuple[str, str]:
     if GONE.search(text) and (auto or len(text) < 400):
         return "gone", text
     # A stop always wins, even inside an automatic answer.
-    if STOP.search(text) or BARE_NO.search(text) or re.match(r"^\s*(stop|unsubscribe|remove)\b", subject, re.I):
+    if STOP.search(text) or STOP_ES.search(text) or BARE_NO.search(text) or re.match(r"^\s*(stop|unsubscribe|remove)\b", subject, re.I):
         return "stop", text
     # Away needs a machine's mark. A person who mentions a vacation has answered, and that ends the emails.
     if auto or (AWAY.search(subject) and not re.match(r"^\s*re\s*:", subject, re.I)):
@@ -165,7 +174,7 @@ def handle(con, cfg, box_email, raw: bytes, now) -> str:
         readable = True
     except Exception:  # noqa: BLE001 - cannot be read: keep the person safe by treating it as an answer
         plain = raw[:200_000].decode("utf-8", "replace").replace("\r\n", "\n")
-        kind, text, readable = ("stop" if STOP.search(own_words(plain.partition("\n\n")[2])) else "reply"), "", False
+        kind, text, readable = ("stop" if says_stop(own_words(plain.partition("\n\n")[2])) else "reply"), "", False
         event(con, now, "unreadable")
     text = text.encode("utf-8", "replace").decode("utf-8")
     cid = find_contact(con, msg, kind if readable else "complaint", raw)
@@ -174,7 +183,7 @@ def handle(con, cfg, box_email, raw: bytes, now) -> str:
         event(con, now, "unmatched_" + kind)  # anyone can fake one of these, so it only shows in the report
         return "other"
     newsletter = header(msg, "List-Id") or header(msg, "List-Unsubscribe")
-    if cid is None and (kind != "stop" or newsletter or (readable and not STOP.search(text + "\n" + header(msg, "Subject")))):
+    if cid is None and (kind != "stop" or newsletter or (readable and not says_stop(text + "\n" + header(msg, "Subject")))):
         return "other"  # normal mail that is not about a cold email; nothing is stored
     person = con.execute("SELECT * FROM contacts WHERE id=?", (cid,)).fetchone() if cid else None
     con.execute("BEGIN IMMEDIATE")
@@ -231,6 +240,15 @@ def open_imap(box):
             raise ssl.SSLError("not encrypted")
     client.login(box.get("login") or box["email"], secret(box["password_env"]))
     return client
+
+
+def folder_names(box, opener=open_imap) -> list[str]:
+    client = opener(box)
+    try:
+        rows = [r.decode("utf-8", "replace") for r in _ok(client.list()) if isinstance(r, bytes)]
+        return [re.sub(r'^\(.*?\) (".*?"|NIL) ', "", r).strip('"') for r in rows]
+    finally:
+        client.logout()
 
 
 def _ok(result):

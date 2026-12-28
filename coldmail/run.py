@@ -273,6 +273,22 @@ def alert(cfg, text):
             pass
 
 
+def pull_stops(con, cfg, now, imap=open_imap, fetch=fetch_unsubs):
+    """Every stop we can know about, before people are handed to another sender. Any failure raises, and nothing is handed over."""
+    used = {r["mailbox"] for r in con.execute("SELECT DISTINCT mailbox FROM drafts WHERE mailbox IS NOT NULL")}
+    try:
+        for box in cfg.mailboxes:
+            if box["email"] in used:  # a mailbox that never sent has no replies to read
+                read_mailbox(con, cfg, box, now, imap)
+        sync_unsubs(con, cfg, now, fetch)
+        sync_dnc_files(con, cfg, now)
+    except (ListError, ConfigError):
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise ConfigError(f"stops could not be read ({type(exc).__name__}), so nobody was handed over") from exc
+    export_blocked(con, cfg.data_dir / "do-not-contact.csv")
+
+
 def run_once(con, cfg, now=None, send=False, imap=open_imap, smtp=open_smtp, fetch=fetch_unsubs) -> dict:
     """send=False reads and reports only. Real email needs send=True AND every check below."""
     clock = (lambda: now) if isinstance(now, datetime) else now or (lambda: datetime.now(timezone.utc))

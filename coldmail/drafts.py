@@ -10,7 +10,8 @@ from .config import norm_email
 from .message import footer
 from .db import event, iso
 
-AUTHORS = {"eli", "owner", "claude", "claude_edited", "open_model", "other_tool", "unknown"}
+FOLLOW_UP_WORDS = 60
+AUTHORS = {"owner", "claude", "claude_edited", "open_model", "other_tool", "unknown"}
 FAKE_THREAD = re.compile(r"^\s*(re|fw|fwd)\s*:", re.I)
 BLANKS = re.compile(r"\{\{|\}\}|\{[a-z_ ]+\}|\[[A-Za-z_ ]+\]")
 LINK = re.compile(r"https?://|www\.", re.I)
@@ -39,6 +40,7 @@ def problems(subject: str, body: str, step: int, max_words: int) -> list[str]:
         out.append("a first email may not pretend to be a reply (Re: or Fwd:)")
     if not body.strip():
         out.append("the email is empty")
+    max_words = min(max_words, FOLLOW_UP_WORDS) if step == 2 else max_words
     if len(body.split()) > max_words:
         out.append(f"the email is over {max_words} words")
     if BLANKS.search(subject + "\n" + body):
@@ -64,7 +66,7 @@ def final_subject(con, draft) -> str:
 def approval_hash(con, cfg, draft_id) -> str:
     """Covers all the reader will see: address, subject, text and footer."""
     row = _get(con, draft_id)
-    parts = [row["email"], row["step"], final_subject(con, row), row["body"], footer(cfg, "link" if cfg["unsubscribe"].get("mode") == "link" else None)]
+    parts = [row["email"], row["step"], final_subject(con, row), row["body"], footer(cfg, cfg["unsubscribe"].get("url") if cfg["unsubscribe"].get("mode") == "link" else None)]
     return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
 
 
@@ -116,7 +118,7 @@ def edit(con, draft_id, subject, body, now, max_words):
     if issues:
         raise DraftError("; ".join(issues))
     if (subject, body) != (row["subject"], row["body"]):
-        author = "claude_edited" if row["author"] == "claude" else row["author"] if row["author"] in ("eli", "owner", "claude_edited") else "unknown"
+        author = "claude_edited" if row["author"] == "claude" else row["author"] if row["author"] in ("owner", "claude_edited") else "unknown"
         con.execute("UPDATE drafts SET subject=?, body=?, author=?, status='draft', approved_hash=NULL, approved_at=NULL WHERE id=?",
                     (subject, body, author, draft_id))
 

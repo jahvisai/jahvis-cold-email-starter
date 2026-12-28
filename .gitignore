@@ -16,3 +16,6 @@ __pycache__/
 wrangler.toml
 node_modules/
 .DS_Store
+target.md
+campaigns/
+practice/
