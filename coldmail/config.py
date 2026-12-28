@@ -9,7 +9,8 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 LOCAL = {"127.0.0.1", "localhost", "::1"}
-EMAIL = re.compile(r"^[a-z0-9._%+\-']+@[a-z0-9-]+(\.[a-z0-9-]+)+$")
+EMAIL = re.compile(r"^[a-z0-9_][a-z0-9._%+\-']*@[a-z0-9-]+(\.[a-z0-9-]+)+$")
+URL = r"https://[a-z0-9.-]+(/[a-z0-9._/-]*)?"
 PLACEHOLDER = re.compile(r"\b(your|example|change[- ]?me|todo)\b|[\[\]{}<>]", re.I)
 
 DEFAULTS = {
@@ -39,12 +40,16 @@ class ConfigError(Exception):
 def secret(name: str) -> str:
     value = os.environ.get(name or "", "")
     if not value:
-        raise ConfigError(f"the environment variable {name or '(no name given)'} is not set")
+        # Never repeat the name: someone may have pasted the password itself there.
+        raise ConfigError("a password or key variable named in config.json is not set")
     return value
 
 
 def norm_email(value: str) -> str:
     return (value or "").strip().lower()
+
+
+DOMAIN = re.compile(r"^@?([a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z][a-z0-9-]+)$")
 
 
 def domain_of(email: str) -> str:
@@ -81,6 +86,9 @@ class Config:
         if unknown:
             raise ConfigError(f"unknown setting: {', '.join(sorted(unknown))}")
         seen = set()
+        named = [b.get("password_env") for b in self.mailboxes] + [self.d.get("unsubscribe", {}).get(k) for k in ("signing_key_env", "export_key_env")]
+        if any(n is not None and not re.fullmatch(r"[A-Z][A-Z0-9_]{2,60}", str(n)) for n in named):
+            raise ConfigError("a setting ending in _env must hold the NAME of a variable, like COLDMAIL_BOX_1_PASSWORD, never the password")
         blocked = {d.lower() for d in self.d["never_send_from"]}
         for box in self.mailboxes:
             email = norm_email(box.get("email"))
@@ -120,7 +128,7 @@ class Config:
         if unsub.get("mode") not in ("link", "reply"):
             out.append("unsubscribe mode must be link or reply")
         if unsub.get("mode") == "link":
-            if not re.fullmatch(r"https://[a-z0-9.-]+(/[a-z0-9._/-]*)?", str(unsub.get("url", "")), re.I):
+            if not re.fullmatch(URL, str(unsub.get("url", "")), re.I):
                 out.append("the unsubscribe page needs a real https address")
             for key in ("signing_key_env", "export_key_env"):
                 if not os.environ.get(unsub.get(key, "")):

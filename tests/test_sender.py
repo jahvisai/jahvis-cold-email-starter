@@ -1,16 +1,19 @@
+import contextlib
 import csv
+import io
 import json
 import os
 import smtplib
 import socketserver
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import timedelta
 
-from coldmail import db, drafts, inbox, people, report, review, run
+from coldmail import cli, db, drafts, inbox, people, report, review, run
 from coldmail.config import Config, ConfigError
 
 from .helpers import BODY, NOW, Base, FakeIMAP, FakeSMTP, settings
@@ -131,7 +134,9 @@ class Sending(Base):
     def test_inbox_test_must_pass_and_be_fresh(self):
         self.person(); self.draft()
         for test in (None, {"at": db.iso(NOW), "inbox": 7, "total": 10}, {"at": db.iso(NOW), "inbox": 3, "total": 3},
-                     {"at": db.iso(NOW - timedelta(days=31)), "inbox": 10, "total": 10}):
+                     {"at": db.iso(NOW - timedelta(days=31)), "inbox": 10, "total": 10}, {"at": db.iso(NOW), "inbox": 10, "total": 10, "mailboxes": ["other@send.test"]}):
+            if test and "mailboxes" not in test:
+                test["mailboxes"] = ["sam@send.test"]
             db.set_state(self.con, "inbox_test", test and json.dumps(test))
             self.go()
             self.assertEqual(self.sent, [])
@@ -284,15 +289,35 @@ class Reading(Base):
         self.assertEqual(self.status(cid), "bounced")
 
     def test_six_bounces_stop_everything_and_resume_clears(self):
+        self.six_sent()
         for i in range(6):
+            self.mail.append(BOUNCE.format(n=i, to=f"p{i}@firm{i}.test", action="failed", code="5.1.1").encode())
+        self.person(); self.draft(); self.go(now=NOW + timedelta(days=1))
+        self.assertEqual(len(self.sent), 6)
+        self.assertIn("bounced", db.get_state(self.con, "halt"))
+        with contextlib.redirect_stdout(io.StringIO()):
+            cli.command(cli.parser().parse_args(["resume", "--fixed", "list"]), self.cfg, self.con, NOW)
+        self.go(now=NOW + timedelta(days=1, minutes=1))
+        self.assertEqual(len(self.sent), 7)
+
+    def six_sent(self):
+        self.cfg.d["ramp"] = [[0, 50]]
+        for i in range(6):
+            self.person(f"p{i}@firm{i}.test"); self.draft(f"p{i}@firm{i}.test")
+        for i in range(6):
+            self.go(now=NOW + timedelta(minutes=i))
+        self.assertEqual(len(self.sent), 6)
+
+    def test_fake_bounces_and_complaints_do_not_stop_us(self):
+        for i in range(9):
             self.mail.append(BOUNCE.format(n=i, to=f"x{i}@a.test", action="failed", code="5.1.1").encode())
         self.person(); self.draft(); self.go()
-        self.assertEqual(self.sent, [])
-        self.assertIn("bounced", db.get_state(self.con, "halt"))
+        self.assertEqual(len(self.sent), 1)
 
     def test_two_complaints(self):
+        self.six_sent()
         for i in range(2):
-            self.mail.append(f"From: fbl@isp.test\r\nMessage-ID: <c{i}@isp.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/report; report-type=feedback-report; boundary=y\r\n\r\n--y\r\nContent-Type: text/plain\r\n\r\nabuse\r\n--y--\r\n".encode())
+            self.mail.append(f"From: fbl@isp.test\r\nMessage-ID: <c{i}@isp.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/report; report-type=feedback-report; boundary=y\r\n\r\n--y\r\nContent-Type: text/plain\r\n\r\nabuse {self.sent[i][2]['Message-ID']}\r\n--y--\r\n".encode())
         self.go()
         self.assertIn("spam", db.get_state(self.con, "halt"))
 
@@ -326,6 +351,150 @@ class Reading(Base):
         self.assertTrue(people.is_blocked(self.con, "pat@realty.test"))
 
 
+class FoundInReview(Base):
+    """Each of these broke an earlier version."""
+
+    def start(self):
+        self.setUp()
+        cid = self.person(); self.draft(); self.go(); self.draft(step=2)
+        return cid
+
+    def later(self, days=20):
+        self.go(now=NOW + timedelta(days=days))
+        return len(self.sent)
+
+    def test_strange_answer_from_the_server_is_never_sent_again(self):
+        self.person(); did = self.draft()
+        self.go(fail=smtplib.SMTPDataError(-1, b"??")); self.go(); self.go()
+        self.assertEqual((self.sent, self.con.execute("SELECT status FROM drafts WHERE id=?", (did,)).fetchone()[0]), ([], "unknown"))
+
+    def test_stop_beats_away(self):
+        for text, head in (("Sorry, I was on vacation. Not interested, thanks.", ""), ("Please unsubscribe me", "Auto-Submitted: auto-replied\r\n"),
+                           ("Please remove me from your list", "X-Autoreply: yes\r\n")):
+            with self.subTest(text):
+                self.start(); self.reply(text, headers=head); self.go()
+                self.assertEqual(self.later(), 1)
+
+    def test_plain_bounce_and_expired_bounce(self):
+        cid = self.start()
+        mid = self.sent[0][2]["Message-ID"]
+        self.mail.append(f"From: MAILER-DAEMON@mx.test\r\nSubject: failure notice\r\nMessage-ID: <q@mx.test>\r\n\r\nSorry, no mailbox here.\r\n--- Below\r\nMessage-ID: {mid}\r\n".encode()); self.go()
+        self.assertEqual(self.status(cid), "bounced")
+        cid = self.start()
+        self.mail.append(BOUNCE.format(n=1, to="pat@realty.test", action="failed", code="4.4.7").encode()); self.go()
+        self.assertEqual(self.status(cid), "bounced")
+
+    def test_slow_reading_checks_the_time_again(self):
+        self.person(); self.draft()
+        times = iter([NOW] + [NOW + timedelta(hours=9)] * 5)
+        run.run_once(self.con, self.cfg, lambda: next(times), True, lambda b: FakeIMAP([]), lambda b: FakeSMTP(self.sent), lambda c: [])
+        self.assertEqual(self.sent, [])
+
+    def test_changed_footer_goes_back_to_the_page(self):
+        self.person(); did = self.draft()
+        self.cfg.d["sender"]["postal_address"] = "2 Other St, Miami, FL"
+        self.go()
+        self.assertEqual((self.sent, self.con.execute("SELECT status FROM drafts WHERE id=?", (did,)).fetchone()[0]), ([], "draft"))
+
+    def test_shared_list_shapes(self):
+        path = self.root / "s.csv"
+        good = {"email;why\npat@realty.test;x\n": {("email", "pat@realty.test")}, "realty.test\n": {("domain", "realty.test")}, "email\n": set(),
+                "Pat <pat@realty.test>\nmailto:z@y.test\n": {("email", "pat@realty.test"), ("email", "z@y.test")}}
+        for text, want in good.items():
+            path.write_text(text)
+            self.assertEqual(people.read_dnc_file(path), want, text)
+        for text in ("", "email\nnot sure\n", "email\ngmail.com\n", "a@b.test\n???\n"):
+            path.write_text(text)
+            with self.assertRaises(people.ListError, msg=text):
+                people.read_dnc_file(path)
+
+    def test_block_command_with_a_bare_domain(self):
+        cid = self.person()
+        with contextlib.redirect_stdout(io.StringIO()):
+            cli.command(cli.parser().parse_args(["block", "realty.test"]), self.cfg, self.con, NOW)
+        self.assertEqual(self.status(cid), "stopped")
+
+    def test_our_own_sent_folder_is_not_a_reply(self):
+        cid = self.start()
+        self.mail.append(self.sent[0][2].as_bytes()); self.go()
+        self.assertEqual((self.status(cid), self.con.execute("SELECT COUNT(*) FROM inbound").fetchone()[0]), ("active", 0))
+
+    def test_server_without_numbering(self):
+        self.person(); self.draft()
+        box = FakeIMAP([]); box.response = lambda name: (name, [None])
+        self.go(imap=lambda b: box)
+        self.assertEqual(self.sent, [])
+
+    def test_search_answer_in_several_lines(self):
+        cid = self.start()
+        self.reply("hello there"); self.reply("unsubscribe")
+        box = FakeIMAP(self.mail); plain = box.uid
+        box.uid = lambda c, *a: ("OK", [b"1", b"2"]) if c == "SEARCH" else plain(c, *a)
+        self.go(imap=lambda b: box)
+        self.assertEqual(self.status(cid), "stopped")
+
+    def test_stop_link_mailed_from_another_address(self):
+        cid = self.start()
+        uid = self.con.execute("SELECT unsub_id FROM contacts").fetchone()[0]
+        self.assertIn(f"subject=stop%20{uid}", self.sent[0][2]["List-Unsubscribe"])
+        self.mail.append(f"From: alias@home.test\r\nSubject: stop {uid}\r\nMessage-ID: <z@h.test>\r\n\r\n\r\n".encode()); self.go()
+        self.assertEqual(self.status(cid), "stopped")
+
+    def test_broken_email_does_not_hide_the_stop_behind_it(self):
+        bad = [b"From: " + b"(" * 3000 + b"\r\nMessage-ID: <>\r\n\r\nhi\r\n",
+               b"From: MAILER-DAEMON@x.test\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=nope\r\n\r\n\xff\r\n",
+               b"".join(b"Content-Type: multipart/mixed; boundary=b%d\r\n\r\n--b%d\r\n" % (i, i) for i in range(1500)), b"", b"\x00\xff"]
+        for raw in bad:
+            with self.subTest(raw[:30]):
+                cid = self.start()
+                self.mail.append(raw); self.reply("unsubscribe"); out = self.go()
+                self.assertEqual(self.status(cid), "stopped", out)
+
+    def test_huge_blank_emails_are_quick(self):
+        for text in ("\n" * 400_000, " " * 400_000, "<div " * 100_000, "<" * 400_000, "no " * 100_000):
+            for head in ("", "Content-Type: text/html\r\n"):
+                began = time.time()
+                self.mail.clear(); self.reply(text, headers=head, thread=False); self.go()
+                self.assertLess(time.time() - began, 3, text[:5])
+
+    def test_password_pasted_as_a_name_is_not_repeated(self):
+        with self.assertRaises(ConfigError) as caught:
+            Config(settings(mailboxes=[{**settings()["mailboxes"][0], "password_env": "hunter2-Secret"}]), self.root)
+        self.assertNotIn("hunter2", str(caught.exception))
+
+    def test_strange_unsubscribe_answers(self):
+        for body in (b"[]", b"{}", b'{"ok":true}', b"<html>"):
+            class R(io.BytesIO):
+                pass
+            old, run.OPENER = run.OPENER, type("O", (), {"open": lambda self, req, timeout: R(body)})()
+            try:
+                with self.assertRaises(Exception):
+                    run.fetch_unsubs(self.cfg)
+            finally:
+                run.OPENER = old
+
+    def test_take_back(self):
+        self.person(); did = self.draft()
+        self.assertIn("Taken back", review.act(self.con, self.cfg, {"id": [str(did)], "do": ["back"]}, NOW))
+        self.go()
+        self.assertEqual(self.sent, [])
+
+    def test_later_pause_is_kept(self):
+        cid = self.start()
+        self.reply("Back soon", headers="Auto-Submitted: auto-replied\r\n"); self.go()
+        self.mail.append(BOUNCE.format(n=1, to="pat@realty.test", action="delayed", code="4.4.1").encode()); self.go()
+        self.assertEqual(self.con.execute("SELECT paused_until FROM contacts WHERE id=?", (cid,)).fetchone()[0], db.iso(NOW + timedelta(days=10)))
+
+    def test_no_control_codes_on_the_screen(self):
+        self.assertEqual(cli.clean("a\x1b]52;c;x\x07b\n"), "a]52;c;xb\n")
+
+    def test_clock_change_day(self):
+        self.cfg.d["ramp"] = [[0, 50]]
+        from datetime import datetime, timezone
+        start, end = run.local_day(self.cfg, datetime(2027, 3, 14, 16, tzinfo=timezone.utc))
+        self.assertEqual((start, end), ("2027-03-14T05:00:00Z", "2027-03-15T04:00:00Z"))
+
+
 class Lists(Base):
     def test_import_never_brings_back_a_blocked_person(self):
         people.block(self.con, NOW, "@realty.test", "asked", "domain", self.cfg)
@@ -338,7 +507,7 @@ class Lists(Base):
         self.person(); self.draft(); self.go()
         self.assertEqual(self.sent, [])
         rows = list(csv.reader((self.cfg.data_dir / "do-not-contact.csv").read_text().splitlines()))
-        self.assertEqual({r[0] for r in rows[1:]}, {"pat@realty.test", "@bad.test"})
+        self.assertEqual({r[0] for r in rows[1:]}, {"pat@realty.test", "bad.test"})
 
     def test_instantly_export_hands_people_over(self):
         self.person(); self.draft(); self.person("z@z.test"); self.draft("z@z.test"); people.block(self.con, NOW, "z@z.test", "x")
@@ -376,7 +545,7 @@ class ReviewPage(Base):
 
     def post(self, headers=None, **form):
         row = drafts._get(self.con, self.did)
-        base = {"id": self.did, "seen": drafts.approval_hash(row["email"], 1, row["subject"], row["body"]), "subject": row["subject"], "body": row["body"], "do": "approve"}
+        base = {"id": self.did, "seen": drafts.approval_hash(self.con, self.cfg, self.did), "subject": row["subject"], "body": row["body"], "do": "approve"}
         req = urllib.request.Request(self.url + "act", urllib.parse.urlencode({**base, **form}).encode(), headers or {})
         return urllib.request.urlopen(req).read().decode()
 

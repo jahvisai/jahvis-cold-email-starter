@@ -40,7 +40,7 @@ def build(cfg, person, draft, box, now, first=None) -> EmailMessage:
     msg["Subject"] = subject
     msg["Date"] = format_datetime(now)
     msg["Message-ID"] = make_msgid(domain=domain_of(box["email"]))
-    mailto = f"<mailto:{box['email']}?subject=stop>"
+    mailto = f"<mailto:{box['email']}?subject=stop%20{person['unsub_id']}>"
     if link:
         msg["List-Unsubscribe"] = f"<{link}>, {mailto}"
         msg["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click"

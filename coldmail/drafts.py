@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 
 from .config import norm_email
+from .message import footer
 from .db import event, iso
 
 AUTHORS = {"eli", "owner", "claude", "claude_edited", "open_model", "other_tool", "unknown"}
@@ -42,8 +43,19 @@ def problems(subject: str, body: str, step: int, max_words: int) -> list[str]:
     return out
 
 
-def approval_hash(email: str, step: int, subject: str, body: str) -> str:
-    return hashlib.sha256(json.dumps([norm_email(email), step, subject, body]).encode()).hexdigest()
+def final_subject(con, draft) -> str:
+    """A follow-up always carries the first email's subject, so it lands in the same thread."""
+    if draft["step"] == 1:
+        return draft["subject"]
+    first = con.execute("SELECT subject FROM drafts WHERE contact_id=? AND step=1", (draft["contact_id"],)).fetchone()
+    return "Re: " + first["subject"] if first else ""
+
+
+def approval_hash(con, cfg, draft_id) -> str:
+    """Covers all the reader will see: address, subject, text and footer."""
+    row = _get(con, draft_id)
+    parts = [row["email"], row["step"], final_subject(con, row), row["body"], footer(cfg, "link" if cfg["unsubscribe"].get("mode") == "link" else None)]
+    return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
 
 
 def import_drafts(con, path: Path, now, max_words: int) -> dict:
@@ -53,6 +65,7 @@ def import_drafts(con, path: Path, now, max_words: int) -> dict:
     for number, item in enumerate(items, 1):
         step = int(item.get("step", 1))
         author = item.get("author", "unknown")
+        item["body"] = str(item.get("body", "")).replace("\r\n", "\n")
         person = con.execute("SELECT * FROM contacts WHERE email=?", (norm_email(item.get("email")),)).fetchone()
         issues = problems(item.get("subject", ""), item.get("body", ""), step, max_words)
         if author not in AUTHORS:
@@ -63,6 +76,8 @@ def import_drafts(con, path: Path, now, max_words: int) -> dict:
             issues.append("this person is " + person["status"])
         if step == 1 and not (item.get("fact") and str(item.get("fact_url", "")).startswith("http")):
             issues.append("a first email needs one true fact and the page it came from")
+        if step == 2 and person and not con.execute("SELECT 1 FROM drafts WHERE contact_id=? AND step=1", (person["id"],)).fetchone():
+            issues.append("a follow-up needs a first email")
         if issues:
             counts["problems"].append(f"email {number}: " + "; ".join(issues))
             continue
@@ -96,18 +111,24 @@ def edit(con, draft_id, subject, body, now, max_words):
                     (subject, body, author, draft_id))
 
 
-def approve(con, draft_id, now, max_words, seen_hash=None):
+def approve(con, cfg, draft_id, now, seen_hash=None):
     row = _get(con, draft_id)
     if row["status"] != "draft":
         raise DraftError(f"this email is already {row['status']}")
-    issues = problems(row["subject"], row["body"], row["step"], max_words)
+    issues = problems(row["subject"], row["body"], row["step"], cfg["max_words"])
     if issues:
         raise DraftError("; ".join(issues))
-    digest = approval_hash(row["email"], row["step"], row["subject"], row["body"])
+    digest = approval_hash(con, cfg, draft_id)
     if seen_hash is not None and seen_hash != digest:
         raise DraftError("the text changed after you opened it. Read it again, then approve")
     con.execute("UPDATE drafts SET status='approved', approved_hash=?, approved_at=? WHERE id=?", (digest, iso(now), draft_id))
     event(con, now, "approved", row["contact_id"], f"draft {draft_id}")
+
+
+def take_back(con, draft_id, now):
+    if con.execute("UPDATE drafts SET status='draft', approved_hash=NULL, approved_at=NULL WHERE id=? AND status='approved'", (draft_id,)).rowcount != 1:
+        raise DraftError("it is too late, or it was not approved")
+    event(con, now, "taken_back", None, f"draft {draft_id}")
 
 
 def reject(con, draft_id, now):

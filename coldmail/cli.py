@@ -88,6 +88,7 @@ def command(a, cfg, con, now) -> int:
     elif a.cmd == "to-check":
         rows = [r["email"] for r in con.execute("SELECT email FROM contacts WHERE status='new' AND check_result IS NULL") if not people.is_blocked(con, r["email"])]
         with open(path(a.csv), "w", newline="") as handle:
+            path(a.csv).chmod(0o600)
             csv.writer(handle).writerows([["email"], *[[r] for r in rows]])
         print(f"{len(rows)} addresses written.")
     elif a.cmd == "add-drafts":
@@ -99,8 +100,10 @@ def command(a, cfg, con, now) -> int:
         review.serve(cfg, a.port, not a.no_browser)
     elif a.cmd == "run":
         with run.one_at_a_time(cfg):
-            out = run.run_once(con, cfg, now, send=a.send)
+            out = run.run_once(con, cfg, send=a.send)
         print(f"Sent: {out['sent']}. New mail: {out['read'] or 'none'}.")
+        if out.get("unreadable"):
+            print(f"- {out['unreadable']} email could not be read. Open the mailbox and look at it yourself, in case it says stop.")
         print("\n".join("- " + w for w in out["why"]))
         return 3 if any("could not be read" in w or "stopped" in w for w in out["why"]) else 0
     elif a.cmd == "preview":
@@ -115,9 +118,9 @@ def command(a, cfg, con, now) -> int:
     elif a.cmd == "inbox-test":
         return inbox_test(a, cfg, con, now)
     elif a.cmd == "block":
-        kind = "domain" if a.value.startswith("@") else "email"
-        people.block(con, now, a.value, a.reason, kind, cfg)
-        print("Blocked. They will never be emailed.")
+        kind, value = people.read_entry(a.value)
+        people.block(con, now, value, a.reason, kind, cfg)
+        print(f"Blocked: {'everyone at that domain' if kind == 'domain' else 'that person'}. No more emails.")
     elif a.cmd == "block-file":
         rows = people.read_dnc_file(path(a.csv))
         for kind, value in rows:
@@ -126,7 +129,7 @@ def command(a, cfg, con, now) -> int:
         print(f"{len(rows)} blocked.")
     elif a.cmd == "replies":
         for r in con.execute("SELECT i.*, c.first_name, c.company FROM inbound i JOIN contacts c ON c.id=i.contact_id WHERE i.kind='reply' AND COALESCE(i.label_by,'')<>'owner' ORDER BY i.id"):
-            print(f"[{r['id']}] {r['first_name']}, {r['company']} (label: {r['label'] or 'none'})\n{r['text']}\n")
+            print(clean(f"[{r['id']}] {r['first_name']}, {r['company']} (label: {r['label'] or 'none'})\n{r['text']}\n"))
     elif a.cmd == "label":
         row = con.execute("SELECT i.*, c.email FROM inbound i JOIN contacts c ON c.id=i.contact_id WHERE i.id=?", (a.reply,)).fetchone()
         if not row:
@@ -161,7 +164,10 @@ def inbox_test(a, cfg, con, now) -> int:
     if a.action == "record":
         if a.in_inbox is None or not a.total or not 0 <= a.in_inbox <= a.total:
             raise ConfigError("give --in-inbox and --total, for example --in-inbox 9 --total 10")
-        db.set_state(con, "inbox_test", json.dumps({"at": db.iso(now), "inbox": a.in_inbox, "total": a.total}))
+        boxes = json.loads(db.get_state(con, "inbox_test_sent", "[]"))
+        if not boxes:
+            raise ConfigError("run inbox-test send first")
+        db.set_state(con, "inbox_test", json.dumps({"at": db.iso(now), "inbox": a.in_inbox, "total": a.total, "mailboxes": boxes}))
         ok = run.inbox_test_ok(con, cfg, now)
         print("Passed." if ok else "Not passed. It needs at least 10 inboxes and 8 of every 10 in the main inbox.")
         return 0 if ok else 1
@@ -169,7 +175,9 @@ def inbox_test(a, cfg, con, now) -> int:
     if not seeds or run.off_switch(cfg):
         raise ConfigError("add your own inboxes to seed_inboxes first, and check the off switch")
     body = path_text(a.body_file) if a.body_file else "Hi, this is a short test note from my new mailbox. No reply needed."
-    sent = 0
+    if len(seeds) < max(10, len(cfg.mailboxes)):
+        raise ConfigError("seed_inboxes needs at least 10 of your own inboxes")
+    sent, used = 0, set()
     for i, address in enumerate(seeds):
         box = cfg.mailboxes[i % len(cfg.mailboxes)]
         msg = EmailMessage()
@@ -181,10 +189,17 @@ def inbox_test(a, cfg, con, now) -> int:
         try:
             client.send_message(msg)
             sent += 1
+            used.add(box["email"])
         finally:
             client.quit()
+    db.set_state(con, "inbox_test_sent", json.dumps(sorted(used)))
     print(f"{sent} test emails sent to your own inboxes. Look in each one, count the main inbox, then run inbox-test record.")
     return 0
+
+
+def clean(text):
+    """No control codes from strangers on the screen."""
+    return "".join(c for c in text if c in "\n\t" or c.isprintable())
 
 
 def path_text(name):

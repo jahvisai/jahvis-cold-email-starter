@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import email
+import email.message
 import email.policy
 import hashlib
 import imaplib
@@ -22,17 +23,19 @@ STOP = re.compile(
     r"|no more (e-?mails?|messages)|no further (e-?mails?|contact|messages|correspondence)|lose my (e-?mail|address|number)"
     r"|delete my|cease|refrain from|rather not (receive|get|hear)|not (wish|want) to (receive|get|hear)|leave me alone"
     r"|reported|report(ing)? (you|this)|this is spam)\b"
-    r"|^\s*(please\s+)?(stop|no|remove)( thanks| thank you| please)?[\s.!]*$", re.I | re.M)
+    r"|^[ \t]*(please )?(stop|remove)( thanks| thank you| please)?[ \t\r.!]*$", re.I | re.M)
+BARE_NO = re.compile(r"^[ \t]*no( thanks| thank you)?[ \t\r.!]*$", re.I | re.M)
 AWAY = re.compile(r"\b(out of (the )?office|automatic reply|auto-?reply|autoreply|on vacation|on leave|away from my desk|ooo)\b", re.I)
 GONE = re.compile(r"\b(no longer (works?|with|employed|at)|has left the (company|firm))\b", re.I)
 QUOTE = re.compile(r"^\s*(>|on .{5,200}wrote:\s*$|-{2,}\s*original message|from:\s|_{8,})", re.I)
-MAX_MESSAGE = 5_000_000
+MAX_MESSAGE = 1_000_000
+MAX_TEXT = 20_000
 
 
 def own_words(text: str) -> str:
     """The new part of a reply, without the quoted email under it (our own footer says 'stop')."""
     lines = []
-    source = text.replace("\r\n", "\n").split("\n")
+    source = text[:MAX_TEXT].replace("\r\n", "\n").split("\n")
     for i, line in enumerate(source):
         wrapped = line + " " + source[i + 1] if i + 1 < len(source) else line
         if QUOTE.match(line) or re.match(r"^\s*on .{5,250}wrote:\s*$", wrapped, re.I):
@@ -42,11 +45,30 @@ def own_words(text: str) -> str:
 
 
 def _html_to_text(html: str) -> str:
+    html = html[:200_000]
     html = re.sub(r"(?is)<(blockquote|style|script)\b.*?(</\1>|$)", " ", html)
-    html = re.sub(r"(?is)<div[^>]*(gmail_quote|divRplyFwdMsg|appendonsend).*", " ", html)
+    html = re.sub(r"(?is)<div[^>]{0,500}(gmail_quote|divRplyFwdMsg|appendonsend).*", " ", html)
     html = re.sub(r"(?i)<br\s*/?>|</p>|</div>", "\n", html)
     import html as h
-    return h.unescape(re.sub(r"<[^>]+>", " ", html))
+    return h.unescape(re.sub(r"<[^<>]{1,2000}>", " ", html))
+
+
+def header(msg, name) -> str:
+    try:
+        return str(msg.get(name) or "")
+    except Exception:  # noqa: BLE001 - a broken header from a stranger must not stop the reading
+        return ""
+
+
+def sender_of(msg) -> str:
+    return norm_email(next(iter(addresses_in(msg, "From")), ""))
+
+
+def addresses_in(msg, *names) -> list[str]:
+    try:
+        return [a for _, a in getaddresses([header(msg, n)[:2000] for n in names])]
+    except Exception:  # noqa: BLE001 - see header()
+        return []
 
 
 def body_text(msg) -> str:
@@ -60,46 +82,50 @@ def body_text(msg) -> str:
     return _html_to_text(text) if part.get_content_type() == "text/html" else text
 
 
-def classify(msg) -> tuple[str, str]:
+def classify(msg, raw=b"") -> tuple[str, str]:
     """Returns (kind, text). kind: complaint, bounce_hard, bounce_soft, stop, gone, away or reply."""
     ctype = msg.get_content_type()
     report = str(msg.get_param("report-type", "") or "").lower()
     if ctype == "multipart/report" and report == "feedback-report":
         return "complaint", ""
-    sender = norm_email(next((a for _, a in getaddresses([str(msg.get("From", ""))])), ""))
+    sender = sender_of(msg)
     if (ctype == "multipart/report" and report == "delivery-status") or sender.split("@")[0] in ("mailer-daemon", "postmaster"):
-        raw = msg.as_string()
-        action = re.search(r"^Action:\s*(\w+)", raw, re.I | re.M)
+        raw = raw[:200_000].decode("utf-8", "replace")
+        action = re.search(r"^Action:[ \t]*(\w+)", raw, re.I | re.M)
+        if action and action.group(1).lower() == "failed":
+            return "bounce_hard", ""
         if action and action.group(1).lower() in ("delayed", "delivered", "relayed", "expanded"):
             return "bounce_soft", ""
         code = re.search(r"^Status:\s*([245])\.", raw, re.I | re.M) or re.search(r"\b([45])\.\d{1,3}\.\d{1,3}\b", raw)
         return ("bounce_soft" if code and code.group(1) in "24" else "bounce_hard"), ""
-    subject = str(msg.get("Subject", ""))
+    subject = header(msg, "Subject")
     text = own_words(body_text(msg))
-    auto = str(msg.get("Auto-Submitted", "no")).strip().lower() not in ("", "no") or msg.get("X-Autoreply") or msg.get("X-Autorespond")
+    auto = header(msg, "Auto-Submitted").strip().lower() not in ("", "no") or header(msg, "X-Autoreply") or header(msg, "X-Autorespond")
     if GONE.search(text) and (auto or len(text) < 400):
         return "gone", text
-    if auto or AWAY.search(subject):
-        return "away", text
-    if STOP.search(text) or re.match(r"^\s*(stop|unsubscribe|remove)\b", subject, re.I):
+    # A stop always wins, even inside an automatic answer.
+    if STOP.search(text) or BARE_NO.search(text) or re.match(r"^\s*(stop|unsubscribe|remove)\b", subject, re.I):
         return "stop", text
-    if AWAY.search(text) and len(text) < 400:
+    # Away needs a machine's mark. A person who mentions a vacation has answered, and that ends the emails.
+    if auto or (AWAY.search(subject) and not re.match(r"^\s*re\s*:", subject, re.I)):
         return "away", text
     return "reply", text
 
 
-def find_contact(con, msg):
-    """By thread first, then by the sender's address, then by the address inside a bounce."""
-    ids = re.findall(r"<[^<>\s]+@[^<>\s]+>", " ".join(str(msg.get(h, "")) for h in ("In-Reply-To", "References")))
-    if msg.get_content_type() == "multipart/report":
-        ids += re.findall(r"^Message-ID:\s*(<[^<>\s]+>)", msg.as_string(), re.I | re.M)
+def find_contact(con, msg, kind, raw):
+    """By thread first, then by the sender's address. In a bounce or complaint, by any id or address inside it."""
+    inside = raw.decode("utf-8", "replace")[:200_000] if kind in ("bounce_hard", "bounce_soft", "complaint") else ""
+    ids = re.findall(r"<[^<>\s]{1,250}>", header(msg, "In-Reply-To") + " " + header(msg, "References") + " " + inside)
     for mid in ids:
         row = con.execute("SELECT contact_id FROM drafts WHERE message_id=?", (mid,)).fetchone()
         if row:
             return row["contact_id"]
-    addresses = [a for _, a in getaddresses([str(msg.get("From", "")), str(msg.get("Reply-To", ""))])]
-    if msg.get_content_type() == "multipart/report":
-        addresses += re.findall(r"^(?:Final|Original)-Recipient:\s*rfc822;\s*(\S+)", msg.as_string(), re.I | re.M)
+    code = re.search(r"\b[0-9a-f]{24}\b", header(msg, "Subject"))  # our stop link puts the person's id in the subject
+    row = con.execute("SELECT id FROM contacts WHERE unsub_id=?", (code.group(0),)).fetchone() if code else None
+    if row:
+        return row["id"]
+    addresses = addresses_in(msg, "From", "Reply-To")
+    addresses += re.findall(r"[A-Za-z0-9._%+'-]{1,64}@[A-Za-z0-9.-]{1,200}[A-Za-z0-9]", inside)
     for address in addresses:
         row = con.execute("SELECT id FROM contacts WHERE email=?", (norm_email(address),)).fetchone()
         if row:
@@ -108,14 +134,31 @@ def find_contact(con, msg):
 
 
 def handle(con, cfg, box_email, raw: bytes, now) -> str:
-    msg = email.message_from_bytes(raw, policy=email.policy.default)
-    key = str(msg.get("Message-ID") or "").strip() or hashlib.sha256(raw).hexdigest()
+    try:
+        msg = email.message_from_bytes(raw, policy=email.policy.default)
+    except Exception:  # noqa: BLE001 - one broken email must not hide the ones behind it
+        msg = email.message.EmailMessage()
+    if sender_of(msg) in {b["email"] for b in cfg.mailboxes}:
+        return "ours"  # a Sent or All Mail folder: our own words are not their reply
+    key = header(msg, "Message-ID").strip() or hashlib.sha256(raw).hexdigest()
     if con.execute("SELECT 1 FROM inbound WHERE mailbox=? AND message_key=?", (box_email, key)).fetchone():
         return "seen"
-    kind, text = classify(msg)
-    cid = find_contact(con, msg)
-    newsletter = msg.get("List-Id") or msg.get("List-Unsubscribe")
-    if cid is None and (kind in ("reply", "away", "gone") or (kind == "stop" and newsletter)):
+    try:
+        if not msg.keys():
+            raise ValueError
+        kind, text = classify(msg, raw)
+        readable = True
+    except Exception:  # noqa: BLE001 - cannot be read: keep the person safe by treating it as an answer
+        plain = raw[:200_000].decode("utf-8", "replace").replace("\r\n", "\n")
+        kind, text, readable = ("stop" if STOP.search(own_words(plain.partition("\n\n")[2])) else "reply"), "", False
+        event(con, now, "unreadable")
+    cid = find_contact(con, msg, kind if readable else "complaint", raw)
+    if kind in ("bounce_hard", "bounce_soft", "complaint") and not (cid and con.execute(
+            "SELECT 1 FROM drafts WHERE contact_id=? AND status IN ('sent','sending','unknown')", (cid,)).fetchone()):
+        event(con, now, "unmatched_" + kind)  # anyone can fake one of these, so it only shows in the report
+        return "other"
+    newsletter = header(msg, "List-Id") or header(msg, "List-Unsubscribe")
+    if cid is None and (kind != "stop" or newsletter or (readable and not STOP.search(text + "\n" + header(msg, "Subject")))):
         return "other"  # normal mail that is not about a cold email; nothing is stored
     person = con.execute("SELECT * FROM contacts WHERE id=?", (cid,)).fetchone() if cid else None
     con.execute("BEGIN IMMEDIATE")
@@ -124,7 +167,7 @@ def handle(con, cfg, box_email, raw: bytes, now) -> str:
                     (box_email, key, cid, kind, iso(now), text if cid else ""))
         event(con, now, kind, cid)
         if kind == "stop":
-            sender = norm_email(next((a for _, a in getaddresses([str(msg.get("From", ""))])), ""))
+            sender = sender_of(msg)
             for address in {sender, person["email"] if person else ""} - {""}:
                 block(con, now, address, "asked to stop")
         elif person is not None:
@@ -134,7 +177,7 @@ def handle(con, cfg, box_email, raw: bytes, now) -> str:
                 block(con, now, person["email"], "bounce")
             elif kind in ("away", "bounce_soft"):
                 until = iso(now + timedelta(days=10 if kind == "away" else 3))
-                con.execute("UPDATE contacts SET paused_until=? WHERE id=?", (until, cid))
+                con.execute("UPDATE contacts SET paused_until=MAX(COALESCE(paused_until,''),?) WHERE id=?", (until, cid))
             elif kind == "reply" and person["status"] in ("new", "active"):
                 con.execute("UPDATE contacts SET status='replied' WHERE id=?", (cid,))
                 con.execute("UPDATE drafts SET status='cancelled' WHERE contact_id=? AND status IN ('draft','approved')", (cid,))
@@ -148,7 +191,7 @@ def handle(con, cfg, box_email, raw: bytes, now) -> str:
 
 def check_limits(con, cfg, now):
     count = lambda *kinds: con.execute(
-        f"SELECT COUNT(*) n FROM events WHERE kind IN ({','.join('?' * len(kinds))}) AND id > COALESCE((SELECT CAST(value AS INT) FROM state WHERE key='limits_from'),0)",
+        f"SELECT COUNT(DISTINCT contact_id) n FROM events WHERE kind IN ({','.join('?' * len(kinds))}) AND id > COALESCE((SELECT CAST(value AS INT) FROM state WHERE key='limits_from'),0)",
         kinds).fetchone()["n"]
     limits = cfg["halt"]
     if count("bounce_hard") >= limits["bounces"]:
@@ -188,12 +231,14 @@ def read_mailbox(con, cfg, box, now, opener=open_imap) -> dict:
     try:
         for folder in box.get("folders") or ["INBOX"]:
             _ok(client.select('"' + folder.replace('"', "") + '"', readonly=True))
-            validity = (client.response("UIDVALIDITY")[1] or [b""])[0]
+            validity = (client.response("UIDVALIDITY")[1] or [None])[0]
+            if not validity:
+                raise imaplib.IMAP4.error("the mail server did not number its messages")
             validity = validity.decode() if isinstance(validity, bytes) else str(validity)
             row = con.execute("SELECT * FROM folders WHERE mailbox=? AND folder=?", (box["email"], folder)).fetchone()
             last = row["last_uid"] if row and row["uidvalidity"] == validity else 0
             found = _ok(client.uid("SEARCH", None, "UID", f"{last + 1}:*"))
-            uids = sorted(int(u) for u in (found[0] or b"").split() if int(u) > last)
+            uids = sorted(int(u) for u in b" ".join(x for x in found if isinstance(x, bytes)).split() if int(u) > last)
             for uid in uids:
                 size_data = _ok(client.uid("FETCH", str(uid), "(RFC822.SIZE)"))
                 size = re.search(rb"RFC822\.SIZE (\d+)", b" ".join(x for x in size_data if isinstance(x, bytes)))

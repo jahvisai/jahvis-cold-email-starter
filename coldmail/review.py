@@ -24,19 +24,28 @@ def page(con, cfg, key, note="") -> str:
     rows = con.execute("SELECT d.*, c.email, c.first_name, c.last_name, c.company, c.city FROM drafts d JOIN contacts c ON c.id=d.contact_id"
                        " WHERE d.status='draft' ORDER BY d.id LIMIT 25").fetchall()
     out = [f"<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content='width=device-width'><title>Emails to approve</title><style>{STYLE}</style><main><h1>{len(rows)} emails to approve</h1>",
-           "<p>Approve lets the sender mail this exact text, later, inside your daily limit. Skip means it is never sent. To take back an approval, change the text or skip it before it goes out.</p>"]
+           "<p>Approve lets the sender mail this exact text, later, inside your daily limit. Skip means it is never sent. To take back an approval, use the button at the bottom of this page before it goes out.</p>"]
     if note:
         out.append(f"<p class=note role=status>{e(note)}</p>")
     mode = cfg.get("unsubscribe", {}).get("mode")
     for r in rows:
         url = r["fact_url"] if str(r["fact_url"] or "").startswith(("https://", "http://")) else ""
         fact = f"<p><b>The fact it uses:</b> {e(r['fact'])}" + (f" <a href='{e(url)}' target=_blank rel='noreferrer noopener'>Check the page</a>" if url else "") + "</p>" if r["fact"] else ""
-        digest = drafts.approval_hash(r["email"], r["step"], r["subject"], r["body"])
+        digest = drafts.approval_hash(con, cfg, r["id"])
+        subject = drafts.final_subject(con, r)
+        lock = "" if r["step"] == 1 else " readonly"
         out.append(f"""<article><h2>{e(r['first_name'])} {e(r['last_name'])}, {e(r['company'])}</h2><p>{e(r['email'])}, {'first email' if r['step'] == 1 else 'follow-up in the same thread'}</p>{fact}
 <form method=post action='/{key}/act'><input type=hidden name=id value={r['id']}><input type=hidden name=seen value={digest}>
-<label for=s{r['id']}>Subject</label><input id=s{r['id']} name=subject value="{e(r['subject'])}"><label for=b{r['id']}>Email</label><textarea id=b{r['id']} name=body>{e(r['body'])}</textarea>
+<label for=s{r['id']}>Subject</label><input id=s{r['id']} name=subject value="{e(subject)}"{lock}><label for=b{r['id']}>Email</label><textarea id=b{r['id']} name=body>{e(r['body'])}</textarea>
 <pre>{e(footer(cfg, '(their own unsubscribe link)' if mode == 'link' else None))}</pre>
 <button class=go name=do value=approve>Approve this text</button><button name=do value=skip>Skip</button></form></article>""")
+    waiting = con.execute("SELECT d.*, c.first_name, c.last_name, c.company FROM drafts d JOIN contacts c ON c.id=d.contact_id"
+                          " WHERE d.status='approved' ORDER BY d.approved_at LIMIT 100").fetchall()
+    if waiting:
+        out.append(f"<h2>{len(waiting)} approved, not sent yet</h2>")
+    for r in waiting:
+        out.append(f"""<article><h3>{e(r['first_name'])} {e(r['last_name'])}, {e(r['company'])}</h3><pre>{e(drafts.final_subject(con, r))}\n\n{e(r['body'])}</pre>
+<form method=post action='/{key}/act'><input type=hidden name=id value={r['id']}><button name=do value=back>Take back the approval</button></form></article>""")
     return "".join(out) + "</main></html>"
 
 
@@ -47,13 +56,16 @@ def act(con, cfg, form, now) -> str:
         if get("do") == "skip":
             drafts.reject(con, number, now)
             return "Skipped. It will not be sent."
+        if get("do") == "back":
+            drafts.take_back(con, number, now)
+            return "Taken back. It is in the list to approve again."
         if get("do") != "approve":
             return "Nothing changed."
         row = drafts._get(con, number)
-        if drafts.approval_hash(row["email"], row["step"], row["subject"], row["body"]) != get("seen"):
+        if drafts.approval_hash(con, cfg, number) != get("seen"):
             return "That email changed after you opened the page. Read it again below."
-        drafts.edit(con, number, get("subject"), get("body"), now, cfg["max_words"])
-        drafts.approve(con, number, now, cfg["max_words"])
+        drafts.edit(con, number, get("subject") if row["step"] == 1 else row["subject"], get("body"), now, cfg["max_words"])
+        drafts.approve(con, cfg, number, now)
         return "Approved."
     except (ValueError, drafts.DraftError) as exc:
         return f"Not approved: {exc}"

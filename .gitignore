@@ -7,7 +7,10 @@ STOP
 *.eml
 *.csv
 *.jsonl
-!examples/*.example.csv
+*.json
+*.xlsx
+!package.json
+!examples/*.example.*
 __pycache__/
 .wrangler/
 wrangler.toml

@@ -26,6 +26,8 @@ def report(con, cfg, now) -> str:
         f"People who asked to stop: {events('stop')}",
         f"Bounced addresses: {events('bounce_hard')} (sending stops at {cfg['halt']['bounces']})",
         f"Spam complaints: {events('complaint')} (sending stops at {cfg['halt']['complaints']})",
+        f"Emails nobody could read (look in the mailbox): {events('unreadable')}",
+        f"Bounces or complaints that match nobody we emailed: {events('unmatched_bounce_hard') + events('unmatched_complaint')}",
         f"Emailed after a stop: {events('missed_stop')} (sending stops at {cfg['halt']['missed_stops']})",
         f"Waiting for your approval: {one('SELECT COUNT(*) FROM drafts WHERE status=?', 'draft')}",
         f"Approved and waiting to go out: {one('SELECT COUNT(*) FROM drafts WHERE status=?', 'approved')}",

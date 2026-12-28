@@ -82,7 +82,7 @@ class Base(unittest.TestCase):
         self.cfg = Config(json.loads(json.dumps(settings(**more))), self.root)
         self.con = db.connect(self.cfg.data_dir)
         self.addCleanup(self.con.close)
-        db.set_state(self.con, "inbox_test", json.dumps({"at": db.iso(NOW - timedelta(days=1)), "inbox": 9, "total": 10}))
+        db.set_state(self.con, "inbox_test", json.dumps({"at": db.iso(NOW - timedelta(days=1)), "inbox": 9, "total": 10, "mailboxes": [b["email"] for b in self.cfg.mailboxes]}))
 
     def person(self, email="pat@realty.test", checked=True, now=NOW):
         path = self.root / "p.csv"
@@ -101,7 +101,7 @@ class Base(unittest.TestCase):
         self.assertEqual(out["problems"], [])
         did = self.con.execute("SELECT MAX(id) i FROM drafts").fetchone()["i"]
         if approve:
-            drafts.approve(self.con, did, NOW, 120)
+            drafts.approve(self.con, self.cfg, did, NOW)
         return did
 
     def go(self, now=NOW, send=True, fail=None, imap=None, fetch=None):

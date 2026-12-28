@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import csv
 import os
+import re
 import secrets
 from datetime import datetime
 from pathlib import Path
 
-from .config import EMAIL, domain_of, norm_email
+from .config import DOMAIN, EMAIL, domain_of, norm_email
 from .db import event, iso
 
 FREE_MAIL = {"gmail.com", "yahoo.com", "outlook.com", "hotmail.com", "aol.com", "icloud.com", "live.com", "msn.com",
@@ -23,7 +24,7 @@ class ListError(Exception):
 
 def block(con, now, value, reason, kind="email", cfg=None):
     value = norm_email(value).lstrip("@")
-    if not value:
+    if not (EMAIL if kind == "email" else DOMAIN).match(value):
         return
     fresh = con.execute("INSERT OR IGNORE INTO blocked VALUES(?,?,?,?)", (kind, value, reason, iso(now))).rowcount
     where = "email=?" if kind == "email" else "substr(email, instr(email,'@')+1)=?"
@@ -38,17 +39,50 @@ def block(con, now, value, reason, kind="email", cfg=None):
             export_blocked(con, cfg.data_dir / "do-not-contact.csv")
 
 
+def read_entry(value: str) -> tuple[str, str]:
+    """An address, or a whole company as @domain or domain. Anything else is an error, never a silent skip."""
+    value = norm_email(value)
+    inside = re.search(r"<([^<>\s]+)>\s*$", value)
+    value = (inside.group(1) if inside else value).replace("mailto:", "", 1)
+    if EMAIL.match(value):
+        return "email", value
+    match = DOMAIN.match(value)
+    if not match:
+        raise ListError("that is not an email address or a domain")
+    if match.group(1) in FREE_MAIL:
+        raise ListError(f"{match.group(1)} is a free mail service, so blocking all of it is not allowed. Block one address")
+    return "domain", match.group(1)
+
+
+HEADERS = {"email", "address", "email address", "email_address", "address_or_domain", "domain", "value"}
+
+
 def read_dnc_file(path: Path) -> set[tuple[str, str]]:
-    """Read a shared do-not-contact CSV. Every cell that looks like an address or @domain counts."""
-    out = set()
+    """Read a do-not-contact file (comma, semicolon or tab). A row that cannot be understood stops everything."""
     with open(path, newline="", encoding="utf-8-sig") as handle:
-        for row in csv.reader(handle):
-            for cell in row:
-                value = norm_email(cell)
-                if EMAIL.match(value):
-                    out.add(("email", value))
-                elif value.startswith("@") and "." in value:
-                    out.add(("domain", value[1:]))
+        text = handle.read()
+    lines = [line for line in text.splitlines() if line.strip()]
+    if not lines:
+        raise ListError("a do-not-contact file is empty")
+    mark = max(",;\t", key=lines[0].count)
+    rows = [[c.strip() for c in row] for row in csv.reader(lines, delimiter=mark)]
+    names = [c.lower() for c in rows[0]]
+    columns = [i for i, name in enumerate(names) if name in HEADERS]
+    out = set()
+    for number, row in enumerate(rows, 1):
+        if number == 1 and columns:
+            continue
+        cells = [row[i] for i in columns if i < len(row)] if columns else row[:1] + [c for c in row[1:] if "@" in c]
+        found = set()
+        for cell in cells:
+            try:
+                found.add(read_entry(cell))
+            except ListError as exc:
+                if "free mail" in str(exc):
+                    raise
+        if not found and (number > 1 or columns):
+            raise ListError(f"line {number} of a do-not-contact file has no address or domain")
+        out |= found
     return out
 
 
@@ -78,7 +112,7 @@ def export_blocked(con, path: Path) -> None:
         writer = csv.writer(handle)
         writer.writerow(["address_or_domain", "reason", "date_added_utc"])
         for row in con.execute("SELECT * FROM blocked ORDER BY at, value"):
-            writer.writerow([("@" if row["kind"] == "domain" else "") + row["value"], row["reason"], row["at"]])
+            writer.writerow([row["value"], row["reason"], row["at"]])
     os.chmod(temp, 0o600)
     os.replace(temp, path)
 
