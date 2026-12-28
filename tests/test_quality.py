@@ -170,3 +170,25 @@ class Results(Base):
         source = self.con.execute("SELECT source FROM contacts").fetchone()[0]
         with self.assertRaises(ConfigError):
             report.hold_out(self.con, NOW, source, 20)
+
+
+class AdvertWords(Base):
+    def test_flags(self):
+        cases = {"sounds like an advert": ("a", "Act now, please."), 'says "free"': ("free checklist", "Hello there."),
+                 "more than 7 sentences": ("a", "One. Two. Three. Four. Five. Six. Seven. Eight.")}
+        for i, (want, (subject, body)) in enumerate(cases.items()):
+            self.person(f"p{i}@f{i}.test"); self.draft(f"p{i}@f{i}.test", approve=False, subject=subject, body=body)
+            number = self.con.execute("SELECT MAX(id) FROM drafts").fetchone()[0]
+            with self.subTest(want):
+                self.assertIn(want, " ".join(quality.flags(self.con).get(number, [])))
+        self.draft("p0@f0.test", step=2, approve=False, subject="a", body="A tip is at https://x.test/tip for you.")
+        number = self.con.execute("SELECT MAX(id) FROM drafts").fetchone()[0]
+        self.assertIn("has a link", " ".join(quality.flags(self.con)[number]))
+
+    def test_results_by_list(self):
+        for i in range(3):
+            self.person(f"p{i}@f{i}.test"); self.draft(f"p{i}@f{i}.test")
+        self.con.execute("UPDATE drafts SET status='sent'")
+        self.con.execute("UPDATE contacts SET source=CASE id WHEN 1 THEN 'dentists' ELSE 'roofers' END")
+        text = report.results(self.con)
+        self.assertIn("List dentists: 1 emailed", text); self.assertIn("List roofers: 2 emailed", text)

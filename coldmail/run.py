@@ -286,11 +286,16 @@ def alert(cfg, text):
 
 def pull_stops(con, cfg, now, imap=open_imap, fetch=fetch_unsubs, instantly=None):
     """Every stop we can know about, before people are handed to another sender. Any failure raises, and nothing is handed over."""
+    problem = sync.config_problem(cfg)
+    if problem:
+        raise ConfigError(problem)
     used = {r["mailbox"] for r in con.execute("SELECT DISTINCT mailbox FROM drafts WHERE mailbox IS NOT NULL")}
     try:
         for box in cfg.mailboxes:
             if box["email"] in used:  # a mailbox that never sent has no replies to read
                 read_mailbox(con, cfg, box, now, imap)
+                if box.get("no_spam_folder") is not True and not get_state(con, "spam_folder:" + box["email"]):
+                    raise ConfigError("the spam folder of a mailbox was not found, so a stop could be missed. Add it to spam_folders")
         sync_unsubs(con, cfg, now, fetch)
         sync.sync_all(con, cfg, now, instantly)
     except (ListError, ConfigError):

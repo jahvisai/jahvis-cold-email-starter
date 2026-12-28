@@ -29,7 +29,9 @@ In one sentence for yourself: this fact means they probably have this chore, and
 2. **Line 1:** the fact, said the way a person would say it. Not praise. Say where you saw it if that could feel odd.
 3. **Line 2:** the chore that often comes with it, in the words they use at work, best as a question. Example: "Files like those can mean many people to chase. Do you know right now who is waiting on you?" You do not know their day, so never state it as a fact.
 4. **Who and what:** your name and company, and one useful free thing. Name the one part that fits their chore, not the whole list.
-5. **Ask:** one question they can answer with "yes". No meeting, no link, no attachment. Stop after the ask. No "Thanks, Sam" at the end: the sender adds the name, company, address and stop line.
+5. **Ask:** one question they can answer with "yes", or one word to send back: "Reply 'checklist' and I'll send it." No meeting, link, file, picture or calendar. Stop after the ask. No "Thanks, Sam" at the end: the sender adds the name, company, address and stop line.
+
+Aim for about 5 short sentences in words a 12-year-old knows. The subject and first line show before anyone opens the email, so keep the offer out of both. If `target.md` has real proof that fits this reader, such as a customer in the same trade, you may add one short, humble line of it.
 
 ## Make the offer fit
 
@@ -44,13 +46,13 @@ Use it only when the owner has 3 different things they really build. The owner p
 
 ## Follow-up (step 2), under 60 words, 3 to 4 days later
 
-It only reaches people who did not answer. Give something they can use without replying: one real tip from the free thing. Say it is the last one, and keep that promise. Use new words: no 5 words in a row from the first email.
+It only reaches people who did not answer. Give something they can use without replying: one real tip from the free thing. Say it is the last one, and keep that promise. Use new words: no 5 words in a row from the first email. No link here either. You may end with "If this is not your job, who should I ask?" Never write only to ask if they saw the first one.
 
 ## Check each one
 
 - **Swap test:** put another company's name in. If it still works, write it again.
 - **Phone test:** the subject and the first 100 characters show on a phone. Do they sound like a person, about the reader?
-- **Title test:** a long job title never goes into a sentence. Say "you run the office", not the title from their profile.
+- **Title test:** a long job title never goes into a sentence. Say "you run the office", not the title from their profile. Say a trade the way people say it: "PR", not "Public Relations and Communications".
 - **Proof test:** point to the words in `quote` behind every claim about them.
 - **Plain test:** within two sentences, is it clear who is writing and what they want?
 - **Out loud test:** say it to a friend. Change any line you would not say.
@@ -60,8 +62,8 @@ It only reaches people who did not answer. Give something they can use without r
 ## Never
 
 - A made-up number, customer, result or deadline. A claim that you met, used or loved something when you did not.
-- "I hope this finds you well", "quick question", "circling back", em dashes, blanks like [NAME].
-- More than one ask.
+- "I hope this finds you well", "quick question", "circling back", advert words ("act now", "limited time", "risk-free", "discount"), "free" in the subject, em dashes, blanks like [NAME].
+- More than one ask. "I saw you were searching for this." A "gift" or a "usual price" that is not real.
 - Retired: signing with your first name, and admitting that you have no customers yet. Older examples may still show them.
 - Our lack of customers, case studies, reviews or results. Never bring it up. Leave proof out and let the useful free thing do the work. Never hint at proof that does not exist.
 

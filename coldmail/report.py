@@ -65,6 +65,9 @@ def results(con) -> str:
     out = [group("Everyone", "1=1")]
     for r in con.execute("SELECT DISTINCT pattern FROM drafts WHERE step=1 AND status IN ('sent','unknown') AND pattern IS NOT NULL ORDER BY pattern").fetchall():
         out.append(group(f"Pattern {r['pattern']}", "d.pattern=?", r["pattern"]))
+    lists = con.execute("SELECT DISTINCT c.source FROM drafts d JOIN contacts c ON c.id=d.contact_id WHERE d.step=1 AND d.status IN ('sent','unknown') AND c.source IS NOT NULL ORDER BY c.source").fetchall()
+    for r in lists if len(lists) > 1 else []:
+        out.append(group(f"List {r['source']}", "d.contact_id IN (SELECT id FROM contacts WHERE source=?)", r["source"]))
     held = one("SELECT COUNT(*) FROM contacts WHERE status='holdout'")
     if held:
         out.append(f"Left out on purpose, to compare with: {held} people. Look up by hand how many of them came to you anyway.")
@@ -80,6 +83,8 @@ def hold_out(con, now, source, percent, rng=None) -> tuple[int, int]:
                    " (SELECT 1 FROM drafts d WHERE d.contact_id=c.id AND d.status NOT IN ('draft','approved','cancelled','rejected')))", (source,)).fetchone():
         raise ConfigError("someone on this list was already emailed, so the groups would not be fair")
     ids = [r["id"] for r in con.execute("SELECT id FROM contacts WHERE source=? AND status='new' ORDER BY id", (source,))]
+    if not ids:
+        raise ConfigError("nobody new is on a list with that name yet")
     picked = (rng or random.SystemRandom()).sample(ids, round(len(ids) * percent / 100))
     for cid in picked:
         con.execute("UPDATE contacts SET status='holdout' WHERE id=?", (cid,))

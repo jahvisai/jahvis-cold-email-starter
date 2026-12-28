@@ -12,6 +12,8 @@ PARTS = ("subject", "opening", "second line", "closing question")
 NEWS = re.compile(r"\b(just (opened|started|launched|moved|hired|joined|bought|posted|won)|recently|congrat\w*|this (week|month)|last week|new(ly)? (opened|launched|hired))\b", re.I)
 CLAIM = re.compile(r"\b(\d[\d,.]*\s?(%|percent)|(\d[\d,]*|dozens|hundreds|thousands|many|several) (of )?(happy )?(customers|clients|companies|teams|businesses|users)"
                    r"|guarantee\w*|(our|my) (customers|clients) (say|love|see|get|saw)|case stud(y|ies)|testimonials?|\d+x\b|(doubled|tripled))", re.I)
+PUSHY = re.compile(r"\b(act now|limited time|risk[- ]free|special offer|buy now|discount|don't miss|last chance|100% free)\b", re.I)
+MAX_SENTENCES = 7  # the greeting does not count
 URL = re.compile(r"(?:https?://|www\.)\S+", re.I)
 
 
@@ -86,6 +88,15 @@ def flags(con) -> dict[int, list[str]]:
         claim = CLAIM.search(r["body"])
         if claim:
             mine.append(f'it claims "{claim.group(0)}". Can you prove it?')
+        pushy = PUSHY.search(r["subject"] + "\n" + r["body"])
+        if pushy:
+            mine.append(f'"{pushy.group(0)}" sounds like an advert')
+        if r["step"] == 1 and re.search(r"\bfree\b", r["subject"], re.I):
+            mine.append('the subject says "free", which gives the offer away and sounds like an advert')
+        if r["step"] == 1 and len(sentences(r["body"])) > MAX_SENTENCES:
+            mine.append(f"it has more than {MAX_SENTENCES} sentences. Aim for about 5")
+        if r["step"] == 2 and URL.search(r["body"]):
+            mine.append("the follow-up has a link. Send links after they answer")
         if r["step"] == 2:
             first = con.execute("SELECT body FROM drafts WHERE contact_id=? AND step=1", (r["contact_id"],)).fetchone()
             again = echoes(first["body"], r["body"]) if first else None

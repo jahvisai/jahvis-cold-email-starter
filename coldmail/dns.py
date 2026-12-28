@@ -7,7 +7,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from .config import DOMAIN, ConfigError, secret
+from .config import DOMAIN, ConfigError, protected, secret
 
 BASE = "https://api.cloudflare.com/client/v4"
 TOKEN = "CLOUDFLARE_DNS_TOKEN"
@@ -51,14 +51,18 @@ def wanted(items, domain, report_to="") -> list[dict]:
     out = []
     for n, item in enumerate(items, 1):
         kind, content = str(item.get("type", "")).upper(), plain(item.get("content", ""))
-        if kind not in TYPES or not content or re.search(r"[\[\]<>{}]|\byour-", content, re.I):
+        if kind not in TYPES or not content or re.search(r"[\[\]<>{}]|\byour-(mailbox|sending|main|domain)", content, re.I):
             raise ConfigError(f"record {n} needs a type (MX, TXT or CNAME) and the real value from your mailbox company")
         row = {"type": kind, "name": full_name(item.get("name"), domain), "content": content if kind == "TXT" else content.lower().rstrip(".")}
         if kind == "MX":
             row["priority"] = int(item.get("priority", 10))
         out.append(row)
-    if sum(r["type"] == "TXT" and r["content"].lower().startswith("v=spf1") for r in out) > 1:
-        raise ConfigError("there are two SPF records in the file. A domain may have only one")
+    for name in {r["name"] for r in out}:
+        here = [r for r in out if r["name"] == name]
+        if sum(r["type"] == "TXT" and r["content"].lower().startswith("v=spf1") for r in here) > 1:
+            raise ConfigError("there are two SPF records for one name in the file. Only one is allowed")
+        if len(here) > 1 and any(r["type"] == "CNAME" for r in here):
+            raise ConfigError(f"{name} has a CNAME record and another one in the file. They cannot sit next to each other")
     if not any(r["name"] == "_dmarc." + domain for r in out):
         out.append({"type": "TXT", "name": "_dmarc." + domain, "content": "v=DMARC1; p=none" + (f"; rua=mailto:{report_to}" if report_to else "")})
     return out
@@ -117,7 +121,7 @@ def guard(domain, never) -> str:
     domain = domain.strip().lower().rstrip(".")
     if not DOMAIN.match(domain) or domain.startswith("@"):
         raise ConfigError("that is not a domain")
-    if any(domain == d.lower() or domain.endswith("." + d.lower()) for d in never):
+    if any(domain == d or domain.endswith("." + d) for d in protected(never)):
         raise ConfigError("that domain is on your never_send_from list, so its records are not touched")
     return domain
 

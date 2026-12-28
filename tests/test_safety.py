@@ -353,3 +353,76 @@ class WebLookup(Base):
         self.assertNotIn("PASS", err.getvalue())
         report._web_dns = lambda name, kind: {"TXT": ["v=spf1 -all"] if name == "x.test" else ["v=DMARC1; p=none"] if name.startswith("_dmarc") else ["v=DKIM1; p=" + "A" * 40], "MX": ["10 mx"]}[kind]
         self.assertTrue(all(ok for _, ok, _ in report.check_domain("x.test", "s1", report._dig)))
+
+
+class ReviewFindings(Base):
+    """Each of these once let something through. Found by an independent review on 2026-12-28."""
+
+    def test_export_refuses_a_wrong_stop_setup(self):
+        for bad in ({"only_sender": True, "instantly": "api"}, {"only_sender": False, "others": ["bot"], "instantly": "file"}, {"only_sender": False, "instantly": "API"}):
+            self.cfg.d["stop_sync"] = {**self.cfg.d["stop_sync"], "folder": "", "others": [], **bad}
+            with self.subTest(bad), self.assertRaises(ConfigError):
+                run.pull_stops(self.con, self.cfg, NOW, lambda b: FakeIMAP([]), lambda c: [])
+
+    def test_export_refuses_without_a_spam_folder(self):
+        self.person(); self.draft(); self.go(); self.instantly()
+        db.set_state(self.con, "spam_folder:sam@send.test", None)
+        with self.assertRaises(ConfigError):
+            run.pull_stops(self.con, self.cfg, NOW, lambda b: FakeIMAP([], names=(b'() "/" "INBOX"',)), lambda c: [])
+
+    def unknown(self, text, subject="hello", html=False):
+        self.setUp(); self.person(); self.draft(); self.go(); self.draft(step=2, body="Last one. A tip: ask who is waiting.")
+        kind = "Content-Type: text/html\r\n" if html else ""
+        self.mail.append(f"From: <assistant@private.test>\r\nSubject: {subject}\r\nMessage-ID: <z@x.test>\r\n{kind}\r\n{text}\r\n".encode())
+        self.go(NOW + 7 * DAY)
+        return len(self.sent), stops.waiting(self.con)
+
+    def test_stops_from_unknown_addresses_hold_the_follow_up(self):
+        word = '<html xmlns:o="urn:x" xmlns="http://www.w3.org/TR/REC-html40"><body><p>Please stop emailing me.</p></body></html>'
+        for text, html in (("She no longer works here. Please stop emailing us.", False), (word, True), ("Please stop emailing me.\r\n\r\nKim Diaz\r\nwww.private.test", False), ("No thanks.", False), ("Not interested", False)):
+            sent, waiting = self.unknown(text, html=html)
+            with self.subTest(text[:40]):
+                self.assertEqual((sent, len(waiting)), (1, 1))
+                self.assertTrue(people.is_blocked(self.con, "assistant@private.test"))
+
+    def test_an_answer_from_another_address_waits_too(self):
+        sent, waiting = self.unknown("Sure, send it over", "Re: your doral office")
+        self.assertEqual((sent, len(waiting)), (1, 1))
+        self.assertFalse(people.is_blocked(self.con, "assistant@private.test"))
+        stops.answer(self.con, self.cfg, NOW, waiting[0]["id"], "pat@realty.test")
+        self.assertEqual(self.con.execute("SELECT status FROM contacts").fetchone()[0], "replied")
+        self.assertFalse(people.is_blocked(self.con, "pat@realty.test"))
+
+    def test_normal_mail_holds_nobody(self):
+        sent, waiting = self.unknown("Lunch on Friday?", "lunch")
+        self.assertEqual((sent, waiting), (2, []))
+
+    def test_two_installs_do_not_wait_for_each_other(self):
+        folder = self.root / "s"; folder.mkdir()
+        both = {"only_sender": False, "folder": str(folder)}
+        self.cfg.d["stop_sync"] = {**self.cfg.d["stop_sync"], **both, "name": "a", "others": ["b"]}
+        people.block(self.con, NOW, "x@y.test", "asked")
+        with self.assertRaises(ListError):
+            sync.sync_all(self.con, self.cfg, NOW)
+        self.assertIn(("email", "x@y.test"), sync.exchange(folder, "b", ["a"], NOW))  # our stop is out although our own sync failed
+        sync.sync_all(self.con, self.cfg, NOW)
+
+    def test_old_instantly_stops_are_not_passed_on_as_fresh(self):
+        folder = self.root / "s"; folder.mkdir()
+        self.cfg.d["stop_sync"] = {**self.cfg.d["stop_sync"], "only_sender": False, "folder": str(folder), "others": [], "name": "a", "instantly": "api"}
+        def broken(*a): raise ListError("Instantly could not be read")
+        for _ in range(2):
+            with self.assertRaises(ListError):
+                sync.sync_all(self.con, self.cfg, NOW, broken)
+            with self.assertRaises(ListError):
+                sync.exchange(folder, "b", ["a"], NOW)
+        sync.sync_all(self.con, self.cfg, NOW, lambda *a: None)
+        sync.exchange(folder, "b", ["a"], NOW)
+
+    def test_a_long_pause_forgets_the_old_yes(self):
+        self.person(); self.draft(); self.go()
+        db.set_state(self.con, "ramp_step:sam@send.test", 3)
+        later = NOW + 20 * DAY
+        self.assertEqual(warmup.cap(self.con, self.cfg, "sam@send.test", later), 5)
+        self.con.execute("UPDATE drafts SET sent_at=?", (db.iso(later),))
+        self.assertEqual(warmup.cap(self.con, self.cfg, "sam@send.test", later + 14 * DAY), 5)

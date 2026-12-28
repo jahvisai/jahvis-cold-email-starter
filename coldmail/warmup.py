@@ -15,7 +15,11 @@ def record(con, now, mailbox, kind, n=1, total=0):
     con.execute("INSERT INTO warmup(at,mailbox,kind,n,total) VALUES(?,?,?,?,?)", (iso(now), mailbox, kind, n, total))
 
 
-def step(con, mailbox) -> int:
+def step(con, cfg, mailbox, now) -> int:
+    """How many times the owner said yes. After a long pause those yeses no longer count."""
+    last = con.execute("SELECT MAX(sent_at) t FROM drafts WHERE mailbox=? AND status IN ('sent','sending','unknown')", (mailbox,)).fetchone()["t"]
+    if last and (now.astimezone(cfg.tz).date() - parse(last).astimezone(cfg.tz).date()).days > LONG_PAUSE_DAYS and get_state(con, "ramp_step:" + mailbox):
+        set_state(con, "ramp_step:" + mailbox, None)
     return int(get_state(con, "ramp_step:" + mailbox, 0))
 
 
@@ -45,7 +49,7 @@ def due_step(con, cfg, mailbox, now) -> int:
 
 def cap(con, cfg, mailbox, now) -> int:
     """The limit only goes up when the days have passed AND the owner said yes with raise-limit."""
-    limit = cfg["ramp"][min(due_step(con, cfg, mailbox, now), step(con, mailbox))][1]
+    limit = cfg["ramp"][min(due_step(con, cfg, mailbox, now), step(con, cfg, mailbox, now))][1]
     return min(limit, SLOW_CAP) if slowed(con, now) else limit
 
 
@@ -55,7 +59,7 @@ def total(con, cfg) -> int:
 
 def raise_step(con, cfg, mailbox, now) -> int:
     from .config import ConfigError
-    have = step(con, mailbox)
+    have = step(con, cfg, mailbox, now)
     if slowed(con, now) or get_state(con, "halt"):
         raise ConfigError("there was a complaint, or several bounces, so the limit stays where it is")
     if due_step(con, cfg, mailbox, now) <= have:

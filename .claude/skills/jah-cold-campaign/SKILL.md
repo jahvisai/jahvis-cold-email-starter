@@ -27,6 +27,8 @@ Test it on 5 real companies the owner knows, 3 good fits and 2 bad ones. Say yes
 
 Run `jah-cold-signals`. The owner picks one to three signals.
 
+Testing two kinds of companies? Give each its own `--source` name, so `results` can show them apart.
+
 ## 3. Build the list in rounds
 
 Run `jah-cold-list` for the exact target first (round 1). If it falls short, say how many you found and ask which one rule to loosen: area, size, type or signal. Each change is a new round with its own label. Never loosen a rule without asking.

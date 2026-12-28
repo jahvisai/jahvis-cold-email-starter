@@ -36,7 +36,8 @@ Built for about 10 new people a day. It has no monthly fee. You pay for a domain
 | Claude Code | Sets things up and writes with you | Install it from the page linked above, open this folder in it, and sign in | Yes |
 | The 5 `jah-cold-*` skills | Find, list, write, answer | Nothing to install. They are in `.claude/skills/` and work when Claude Code is open in this folder. Type `/jah-cold` to see them | Yes |
 | Mailbox company | Sends and gets your mail | Type its mail server names in `config.json` and each password in `.env` | Yes, to send |
-| Cloudflare token | Lets Claude add the DNS records | `CLOUDFLARE_DNS_TOKEN` in `.env` | No |
+| Cloudflare sign-in | Lets Claude add the DNS records | Run the two `claude mcp` lines in "Let Claude add the DNS records" | No |
+| Cloudflare token | The stricter way: Claude can reach only one domain | `CLOUDFLARE_DNS_TOKEN` in `.env` | No |
 | Address checker | Finds dead addresses before you send | Upload the file from `to-check`, download the result | Yes, to send |
 | Instantly API key | Shares stops with Instantly | `INSTANTLY_API_KEY` in `.env` | Only with Instantly |
 | Cloudflare Worker | A stop link in each email | `unsubscribe/README.md` | No |
@@ -45,7 +46,36 @@ You type passwords and keys in `.env` yourself. Never paste one in a chat.
 
 ## Let Claude add the DNS records
 
-Four records prove that your email is real: MX, SPF, DKIM and DMARC. If your mailbox company adds them for you, only run the check. If your domain's DNS is at Cloudflare (the free plan works), Claude can add them:
+Four records prove that your email is real: MX, SPF, DKIM and DMARC. If your mailbox company adds them for you, only run the check. If your domain's DNS is at Cloudflare (the free plan works), Claude can add them. There are two ways.
+
+### The quick way: sign in
+
+Run these two lines in a terminal. A browser opens. Sign in to Cloudflare and allow DNS editing. Then restart Claude Code.
+
+```
+claude mcp add --scope user --transport http cloudflare https://mcp.cloudflare.com/mcp
+claude mcp login cloudflare
+```
+
+Copy this to Claude Code:
+
+```
+Add the mail records for my cold email domain in Cloudflare.
+Sending domain: [SENDING DOMAIN]. Main domain, never touch it: [MAIN DOMAIN]. DMARC reports go to [NAME]@[SENDING DOMAIN].
+1. Read the records that are there now.
+2. Show me a table: record, value, and "already there", "will add" or "in the way".
+3. Use only the values I paste below. Do not guess or fix a value.
+4. If there is no DMARC record, plan a TXT record named _dmarc with v=DMARC1; p=none; rua=mailto: and my report address.
+5. There may be only 1 SPF record. Never delete or change a record. If one is in the way, stop and ask me.
+6. Wait for my yes. Then add only the "will add" lines, with the proxy off, and run check-domain.
+Values from my mailbox company: [PASTE THEM HERE]
+```
+
+This sign-in can reach every domain in your Cloudflare account. Read the table before you say yes.
+
+### The strict way: a token for one domain
+
+With this way the program itself refuses to touch your main domain.
 
 1. Put your main domain in `never_send_from` in `config.json`. This tool then refuses to touch it.
 2. In Cloudflare: **My Profile**, **API Tokens**, **Create Token**, template **Edit zone DNS**. Under Zone Resources pick only your sending domain. Type the token into `.env` as `CLOUDFLARE_DNS_TOKEN`. Never paste it in a chat.
@@ -103,7 +133,7 @@ By default a reader answers "stop" and the sender blocks them (English and Spani
 
 Stops can land in the spam folder, so the sender finds that folder and reads it too. `python3 -m coldmail folders` shows which one it found. If it finds none, add the name to `spam_folders`, or set `no_spam_folder` to `true` when there really is none. Until then nothing is sent.
 
-A stop can also come from an address you never wrote to, such as an assistant. That address is blocked at once. If the sender sees who it could be about, that person waits. If it cannot tell, all follow-ups from that mailbox wait. Run `python3 -m coldmail stops`, then `link-stop 12 34` (stop 12 is about person 34) or `link-stop 12 nobody`.
+A stop can also come from an address you never wrote to, such as an assistant. That address is blocked at once. If the sender sees who it could be about, that person waits. If it cannot tell, all follow-ups from that mailbox wait. Run `python3 -m coldmail stops`, then `link-stop 12 34` (stop 12 is about person 34) or `link-stop 12 nobody`. A normal answer from another address, such as "sure, send it" from a private one, waits in the same list.
 
 Writing to people who read Spanish? Set `spanish_stop_line` to `true` under `sender`.
 

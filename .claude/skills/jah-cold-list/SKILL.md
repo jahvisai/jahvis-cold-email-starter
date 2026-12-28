@@ -10,14 +10,14 @@ Goal: 20 good people beat 500 weak ones. Every row is a real person who still wo
 ## Find
 
 1. **Target:** use `target.md` and `signals.json`. If there is no target, ask for business type, area, size and job title.
-2. **Start with companies that show a signal now.** Then fill up from a source anyone may use: state licence files, a public register, Google Maps, or a trade group's public member page. With Clay connected, its people and company search is a good free start. Skip pages behind a login and pages that say the list may not be used for selling.
+2. **Start with companies that show a signal now.** Then fill up from a source anyone may use: state licence files, a public register, Google Maps, or a trade group's public member page. With Clay connected, its people and company search is a good free start. Never buy or trade a ready-made list. Skip pages behind a login and pages that say the list may not be used for selling.
 3. **Find the decision maker** and one true fact about the company or their work, with its page and date. Two kinds count: a **signal** (something that just happened, only until its end date) and a **standing fact** (what they do now, from a page that is still current). A signal past its end date is not a signal any more. It only counts if a live page still shows it is true today, and then it is a standing fact. Never use a past job or an undated page as news. Copy the sentence that proves it into `quote`.
 
 ## Clean before you pay
 
 4. Drop titles that do not buy, chains, and companies outside the area. If you cannot tell the size or the owner, mark the row "unsure" and let the owner decide.
 5. Fix names: remove licence codes and letters after the name (PA, CRS, MBA), "Inc" and "LLC", and capitals.
-6. Keep one person per company, the most senior.
+6. Keep one person per company: the job title that `target.md` names first, or else the most senior.
 
 ## Find the address
 

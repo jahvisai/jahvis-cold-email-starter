@@ -82,6 +82,20 @@ def domain_of(email: str) -> str:
     return norm_email(email).rpartition("@")[2]
 
 
+def protected(value) -> list[str]:
+    """The domains that must never send or be changed. A typing mistake here is an error, never an empty list."""
+    if not isinstance(value, (list, tuple)):
+        raise ConfigError('never_send_from must be a list, like ["your-main-domain.com"]')
+    out = []
+    for item in value:
+        host = re.sub(r"^(https?://)?(www\.)?@?", "", str(item).strip().lower()).split("/")[0].rstrip(".")
+        host = host.rpartition("@")[2]
+        if not DOMAIN.match(host):
+            raise ConfigError("never_send_from holds something that is not a domain")
+        out.append(host)
+    return out
+
+
 class Config:
     def __init__(self, data: dict, root: Path):
         self.root = Path(root)
@@ -119,7 +133,7 @@ class Config:
         named = [b.get("password_env") for b in self.mailboxes] + [self.d.get("unsubscribe", {}).get(k) for k in ("signing_key_env", "export_key_env")] + [self.d["stop_sync"]["instantly_key_env"] or None]
         if any(n is not None and not re.fullmatch(r"[A-Z][A-Z0-9_]{2,60}", str(n)) for n in named):
             raise ConfigError("a setting ending in _env must hold the NAME of a variable, like COLDMAIL_BOX_1_PASSWORD, never the password")
-        blocked = {d.lower() for d in self.d["never_send_from"]}
+        blocked = protected(self.d["never_send_from"])
         for box in self.mailboxes:
             email = norm_email(box.get("email"))
             if not EMAIL.match(email) or email in seen:
