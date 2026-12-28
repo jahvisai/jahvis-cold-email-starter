@@ -72,8 +72,9 @@ def training_records(con, cfg, private_removed=False):
         yield {**rec, "created_at": r["at"]}
     for r in con.execute("SELECT * FROM drafts WHERE status IN ('sent','rejected','unknown')"):
         author = who.get(r["author"], r["author"])
-        parts = [{"role": "input", "author": "other_tool", "detail": "public web page", "text": r["fact"] or ""},
-                 {"role": "output", "author": author, "detail": "", "text": r["subject"] + "\n\n" + r["body"]}]
+        parts = [{"role": "output", "author": author, "detail": "", "text": r["subject"] + "\n\n" + r["body"]}]
+        if author != "eli":  # the owner's own writing stands alone, without text from someone's web page
+            parts.insert(0, {"role": "input", "author": "other_tool", "detail": "public web page", "text": r["fact"] or ""})
         rec = record(str(r["message_id"] or r["id"]), "email-write", parts, "no" if r["status"] == "rejected" else "yes")
         yield {**rec, "created_at": r["created_at"]}
 
