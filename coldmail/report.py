@@ -1,0 +1,107 @@
+"""Counts for the weekly look, the domain check, and the tagged records for training a local model."""
+from __future__ import annotations
+
+import csv
+import json
+import os
+import re
+import subprocess
+import uuid
+from pathlib import Path
+
+from .config import domain_of
+from .db import get_state, iso
+from .people import is_blocked
+
+
+def report(con, cfg, now) -> str:
+    one = lambda sql, *a: con.execute(sql, a).fetchone()[0]
+    events = lambda kind: one("SELECT COUNT(*) FROM events WHERE kind=?", kind)
+    lines = [
+        f"First emails sent: {one('SELECT COUNT(*) FROM drafts WHERE step=1 AND status=?', 'sent')}",
+        f"Follow-ups sent: {one('SELECT COUNT(*) FROM drafts WHERE step=2 AND status=?', 'sent')}",
+        f"Emails we are not sure went out (never sent again): {one('SELECT COUNT(*) FROM drafts WHERE status=?', 'unknown')}",
+        f"People who wrote back: {one('SELECT COUNT(DISTINCT contact_id) FROM inbound WHERE kind=? AND contact_id IS NOT NULL', 'reply')}",
+        f"  of those, interested: {one('SELECT COUNT(DISTINCT contact_id) FROM inbound WHERE label=?', 'interested')}",
+        f"People who asked to stop: {events('stop')}",
+        f"Bounced addresses: {events('bounce_hard')} (sending stops at {cfg['halt']['bounces']})",
+        f"Spam complaints: {events('complaint')} (sending stops at {cfg['halt']['complaints']})",
+        f"Emailed after a stop: {events('missed_stop')} (sending stops at {cfg['halt']['missed_stops']})",
+        f"Waiting for your approval: {one('SELECT COUNT(*) FROM drafts WHERE status=?', 'draft')}",
+        f"Approved and waiting to go out: {one('SELECT COUNT(*) FROM drafts WHERE status=?', 'approved')}",
+        f"Last time every inbox was read (UTC): {get_state(con, 'last_read', 'never')}",
+    ]
+    if get_state(con, "halt"):
+        lines.append("SENDING IS STOPPED: " + get_state(con, "halt"))
+    return "\n".join(lines)
+
+
+def _dig(name, kind):
+    done = subprocess.run(["dig", "+short", "+time=5", "+tries=2", kind, name], capture_output=True, text=True, timeout=30)
+    if done.returncode:
+        raise OSError("the DNS lookup failed")
+    return [line.replace('" "', "").strip('"') for line in done.stdout.splitlines() if line.strip()]
+
+
+def check_domain(host: str, selector: str, dig=_dig) -> list[tuple[str, bool, str]]:
+    """The four records a sending domain needs. Each row: name, pass or fail, what it means."""
+    spf = [t for t in dig(host, "TXT") if t.lower().startswith("v=spf1")]
+    dmarc = [t for t in dig("_dmarc." + host, "TXT") if t.lower().startswith("v=dmarc1")]
+    dkim = [t for t in dig(f"{selector}._domainkey.{host}", "TXT") if re.search(r"\bp=[A-Za-z0-9+/]{20,}", t)] if selector else []
+    return [
+        ("MX", bool(dig(host, "MX")), "replies can arrive"),
+        ("SPF", len(spf) == 1, "exactly one record says who may send for you"),
+        ("DKIM", bool(dkim), "each email is signed"),
+        ("DMARC", len(dmarc) == 1, "tells inboxes what to do with fakes"),
+    ]
+
+
+def training_records(con, cfg, private_removed=False):
+    """Every part says who wrote it. The training folder decides what may be used. Nothing is relabelled here."""
+    who = {"owner": "eli"}
+    def record(key, task, parts, by_owner=None):
+        return {"id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"coldmail:{task}:{key}")), "created_at": "", "system": "cold-email", "task": task,
+                "parts": parts, "private_removed": private_removed, "verdict": by_owner, "verdict_by": "eli" if by_owner else None}
+    for r in con.execute("SELECT * FROM inbound WHERE kind IN ('reply','stop') AND contact_id IS NOT NULL AND label IS NOT NULL"):
+        by = "eli" if r["label_by"] == "owner" else "open_model"
+        rec = record(f"{r['mailbox']}{r['message_key']}", "reply-sort", [
+            {"role": "input", "author": "customer", "detail": "", "text": r["text"]},
+            {"role": "label", "author": by, "detail": "" if by == "eli" else r["label_by"], "text": r["label"]}])
+        yield {**rec, "created_at": r["at"]}
+    for r in con.execute("SELECT * FROM drafts WHERE status IN ('sent','rejected','unknown')"):
+        author = who.get(r["author"], r["author"])
+        parts = [{"role": "input", "author": "other_tool", "detail": "public web page", "text": r["fact"] or ""},
+                 {"role": "output", "author": author, "detail": "", "text": r["subject"] + "\n\n" + r["body"]}]
+        rec = record(str(r["message_id"] or r["id"]), "email-write", parts, "no" if r["status"] == "rejected" else "yes")
+        yield {**rec, "created_at": r["created_at"]}
+
+
+def write_training(con, cfg, path: Path, private_removed=False) -> int:
+    n = 0
+    with open(path, "w", encoding="utf-8") as handle:
+        os.chmod(path, 0o600)
+        for rec in training_records(con, cfg, private_removed):
+            handle.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            n += 1
+    return n
+
+
+def export_instantly(con, cfg, path: Path, now) -> int:
+    """For the version run in Instantly: approved first emails to checked people who are not blocked."""
+    n = 0
+    with open(path, "w", newline="", encoding="utf-8") as handle:
+        os.chmod(path, 0o600)
+        writer = csv.writer(handle)
+        writer.writerow(["email", "first_name", "last_name", "company_name", "subject_line", "email_body"])
+        for r in con.execute("SELECT d.*, c.email, c.first_name, c.last_name, c.company, c.check_result, c.status AS person FROM drafts d"
+                             " JOIN contacts c ON c.id=d.contact_id WHERE d.step=1 AND d.status='approved' ORDER BY d.id").fetchall():
+            if r["check_result"] != "ok" or r["person"] != "new" or is_blocked(con, r["email"]):
+                continue
+            safe = lambda v: "'" + v if (v or "")[:1] in ("=", "+", "-", "@") else (v or "")
+            writer.writerow([r["email"], safe(r["first_name"]), safe(r["last_name"]), safe(r["company"]), safe(r["subject"]), safe(r["body"])])
+            # Handed over: this sender must never also email them.
+            con.execute("UPDATE drafts SET status='cancelled' WHERE id=?", (r["id"],))
+            con.execute("UPDATE contacts SET status='handed to Instantly' WHERE id=?", (r["contact_id"],))
+            con.execute("INSERT INTO events(at,kind,contact_id,detail) VALUES(?,?,?,?)", (iso(now), "handed_over", r["contact_id"], "Instantly"))
+            n += 1
+    return n

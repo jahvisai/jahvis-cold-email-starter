@@ -1,0 +1,15 @@
+config.json
+data/
+STOP
+.env*
+!.env.example
+*.db
+*.eml
+*.csv
+*.jsonl
+!examples/*.example.csv
+__pycache__/
+.wrangler/
+wrangler.toml
+node_modules/
+.DS_Store

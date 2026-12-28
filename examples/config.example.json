@@ -1,0 +1,32 @@
+{
+  "live": false,
+  "timezone": "America/New_York",
+  "window": ["09:00", "16:00"],
+  "daily_total": 10,
+  "sender": {
+    "name": "[YOUR NAME]",
+    "company": "[YOUR COMPANY]",
+    "postal_address": "[YOUR POSTAL ADDRESS]",
+    "ad_notice": "This is a business offer from [YOUR COMPANY]."
+  },
+  "unsubscribe": {
+    "mode": "link",
+    "url": "https://[YOUR UNSUBSCRIBE PAGE]",
+    "signing_key_env": "COLDMAIL_SIGNING_KEY",
+    "export_key_env": "COLDMAIL_EXPORT_KEY"
+  },
+  "never_send_from": ["your-main-domain.com"],
+  "dnc_files": [],
+  "seed_inboxes": [],
+  "local_model": "",
+  "mailboxes": [
+    {
+      "email": "you@your-sending-domain.com",
+      "password_env": "COLDMAIL_BOX_1_PASSWORD",
+      "ready_after": "2027-02-08",
+      "smtp": {"host": "smtp.your-mailbox-company.com", "port": 465, "security": "ssl"},
+      "imap": {"host": "imap.your-mailbox-company.com", "port": 993, "security": "ssl"},
+      "folders": ["INBOX"]
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+name = "my-unsubscribe-page"
+main = "worker.js"
+compatibility_date = "2026-10-01"
+
+[[kv_namespaces]]
+binding = "STOPS"
+id = "PASTE-THE-KV-ID"
+
+# Set the two secrets, never write them here:
+#   npx wrangler secret put SIGNING_KEY
+#   npx wrangler secret put EXPORT_KEY
