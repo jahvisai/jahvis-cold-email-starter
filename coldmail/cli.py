@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from email.message import EmailMessage
 from pathlib import Path
 
-from . import db, dns, drafts, inbox, people, report, review, run, stops, sync, warmup
+from . import db, dns, drafts, inbox, people, quality, report, review, run, stops, sync, warmup
 from .config import Config, ConfigError, domain_of, load_env_file
 
 
@@ -25,7 +25,7 @@ def parser():
     add("doctor", "list everything that still blocks real sending")
     c = add("check-domain", "check the DNS records of a sending domain"); c.add_argument("domain"); c.add_argument("--dkim", default="", help="the DKIM selector your mailbox company gave you")
     c = add("dns-setup", "show, then add, the mail records of your sending domain at Cloudflare"); c.add_argument("domain"); c.add_argument("records", help="a JSON file with the records from your mailbox company"); c.add_argument("--reports-to", default="", help="where DMARC reports go, such as you@your-sending-domain.com"); c.add_argument("--yes", action="store_true", help="really add them")
-    c = add("dns-dmarc", "change what inboxes do with fakes of your domain"); c.add_argument("domain"); c.add_argument("policy", choices=["none", "quarantine"]); c.add_argument("--percent", type=int, choices=range(1, 101), default=100, metavar="1-100"); c.add_argument("--yes", action="store_true")
+    c = add("dns-dmarc", "change what inboxes do with fakes of your domain"); c.add_argument("domain"); c.add_argument("policy", choices=["none", "quarantine"]); c.add_argument("--yes", action="store_true")
     c = add("add-people", "add a CSV list of people"); c.add_argument("csv"); c.add_argument("--source", required=True, help="where the list came from")
     c = add("add-checks", "add the results file from an address checker"); c.add_argument("csv")
     c = add("to-check", "write the addresses that still need checking to a CSV"); c.add_argument("csv")
@@ -42,7 +42,10 @@ def parser():
     c = add("block", "never email this address or @domain again"); c.add_argument("value"); c.add_argument("--reason", default="added by hand")
     c = add("block-file", "block everyone in a CSV"); c.add_argument("csv"); c.add_argument("--from-instantly", action="store_true", help="this file holds all stops, bounces and complaints from Instantly today")
     add("replies", "show new replies, and the ones read as a stop")
-    c = add("label", "correct the label on a reply"); c.add_argument("reply", type=int); c.add_argument("label", choices=inbox.LABELS)
+    c = add("label", "correct the label on a reply"); c.add_argument("reply", type=int); c.add_argument("label", choices=inbox.OWNER_LABELS)
+    c = add("check-reply", "check an answer you are about to send. It sends nothing"); c.add_argument("reply", type=int, help="the number from replies"); c.add_argument("file", help="a text file with your answer"); c.add_argument("--facts", default="target.md")
+    add("results", "what happened to the people you emailed, also for each pattern")
+    c = add("holdout", "leave some people out by chance, to compare with"); c.add_argument("source", help="the --source name of the list"); c.add_argument("--percent", type=int, choices=range(5, 51), metavar="5-50", default=20)
     add("sort-replies", "let the model on this computer label new replies")
     add("report", "the counts")
     add("stop", "the off switch: nothing sends until you run start")
@@ -94,7 +97,7 @@ def main(argv=None) -> int:
             if a.cmd == "dns-setup":
                 lines = dns.setup(a.domain, json.loads(Path(a.records).expanduser().read_text()), never, a.reports_to, a.yes)
             else:
-                lines = dns.dmarc(a.domain, a.policy, a.percent, never, a.yes)
+                lines = dns.dmarc(a.domain, a.policy, never, a.yes)
             print("\n".join(lines))
             return 0
         cfg = Config.load(home)
@@ -137,9 +140,15 @@ def command(a, cfg, con, now) -> int:
             csv.writer(handle).writerows([["email"], *[[r] for r in rows]])
         print(f"{len(rows)} addresses written.")
     elif a.cmd == "add-drafts":
-        out = drafts.import_drafts(con, path(a.json), now, cfg["max_words"])
+        out = drafts.import_drafts(con, path(a.json), now, cfg["max_words"], cfg.get("sender", {}).get("name", ""))
         print(f"{out['added']} added, {out['skipped']} already there.")
         print("\n".join("- " + p for p in out["problems"]))
+        for warning in drafts.too_many_blanks(con):
+            print("- " + warning)
+        flagged = quality.flags(con)
+        if flagged:
+            print(f"{len(flagged)} drafts need another look before review:")
+            print("\n".join(f"- draft {n}: " + "; ".join(why) for n, why in flagged.items()))
         return 1 if out["problems"] else 0
     elif a.cmd == "review":
         review.serve(cfg, a.port, not a.no_browser)
@@ -186,6 +195,22 @@ def command(a, cfg, con, now) -> int:
         if a.label in ("stop", "angry"):
             people.block(con, now, row["email"], "asked to stop", cfg=cfg)
         print("Saved.")
+    elif a.cmd == "check-reply":
+        row = con.execute("SELECT i.kind, i.text, i.label, c.email FROM inbound i JOIN contacts c ON c.id=i.contact_id WHERE i.id=?", (a.reply,)).fetchone()
+        if not row:
+            raise drafts.DraftError("no reply has that number")
+        if row["kind"] == "stop" or row["label"] in ("stop", "angry") or inbox.says_stop(row["text"] or "") or people.is_blocked(con, row["email"]):
+            print("- Do not answer. This person asked for no more email.")
+            return 1
+        facts = path(a.facts)
+        issues = quality.reply_problems(path(a.file).read_text(), facts.read_text() if facts.exists() else "")
+        print("\n".join("- " + w for w in issues) if issues else "Nothing found. Read it once more, then send it yourself.")
+        return 1 if issues else 0
+    elif a.cmd == "results":
+        print(report.results(con))
+    elif a.cmd == "holdout":
+        out = report.hold_out(con, now, a.source, a.percent)
+        print(f"{out[0]} of {out[1]} people were left out by chance. They get no email.")
     elif a.cmd == "sort-replies":
         if not cfg["local_model"]:
             raise ConfigError("local_model is empty in config.json")

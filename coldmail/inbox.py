@@ -339,6 +339,7 @@ def read_mailbox(con, cfg, box, now, opener=open_imap) -> dict:
 
 
 LABELS = ("interested", "not_now", "stop", "wrong_person", "angry", "other")
+OWNER_LABELS = (*LABELS, "meeting")  # only a person can say that a meeting was held
 
 
 def sort_replies(con, cfg, now, ask=None) -> dict:

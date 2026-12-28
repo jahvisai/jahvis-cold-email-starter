@@ -109,8 +109,8 @@ class Dns(Base):
             self.assertEqual(there.writes, [])
 
     def test_dmarc_step(self):
-        there = FakeCloudflare([{"id": "7", "type": "TXT", "name": "_dmarc.send.test", "content": '"v=DMARC1; p=none; rua=mailto:a@send.test"'}])
-        self.assertIn("next: v=DMARC1; p=quarantine; pct=25; rua=mailto:a@send.test", dns.dmarc("send.test", "quarantine", 25, call=there))
+        there = FakeCloudflare([{"id": "7", "type": "TXT", "name": "_dmarc.send.test", "content": '"v=DMARC1; p=none; pct=50; rua=mailto:a@send.test"'}])
+        self.assertIn("next: v=DMARC1; p=quarantine; rua=mailto:a@send.test", dns.dmarc("send.test", "quarantine", call=there))
         self.assertEqual(there.writes, [])
         dns.dmarc("send.test", "quarantine", yes=True, call=there)
         self.assertEqual(there.have[0]["content"], '"v=DMARC1; p=quarantine; rua=mailto:a@send.test"')

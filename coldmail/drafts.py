@@ -10,7 +10,9 @@ from .config import norm_email
 from .message import footer
 from .db import event, iso
 
-FOLLOW_UP_WORDS = 60
+FOLLOW_UP_WORDS = 59  # "under 60"
+FACT_KINDS = {"signal", "standing", "segment"}
+MOST_BLANK = 0.25
 AUTHORS = {"owner", "claude", "claude_edited", "open_model", "other_tool", "unknown"}
 FAKE_THREAD = re.compile(r"^\s*(re|fw|fwd)\s*:", re.I)
 BLANKS = re.compile(r"\{\{|\}\}|\{[a-z_ ]+\}|\[[A-Za-z_ ]+\]")
@@ -30,8 +32,17 @@ class DraftError(Exception):
     pass
 
 
-def problems(subject: str, body: str, step: int, max_words: int) -> list[str]:
+def signs_off(body: str, name: str) -> bool:
+    """The sender adds the name under every email, so a name on the last line would show twice."""
+    last = body.strip().splitlines()[-1].strip(" ,.-\u2013").lower() if body.strip() else ""
+    names = {name.lower(), name.lower().split()[0]} if name.strip() else set()
+    return last in names or last in {f"{word}, {n}" for word in ("thanks", "best", "regards", "cheers") for n in names}
+
+
+def problems(subject: str, body: str, step: int, max_words: int, name: str = "") -> list[str]:
     out = []
+    if signs_off(body, name):
+        out.append("it ends with your name, and the sender adds your name too. End after the ask")
     if not subject.strip() or "\n" in subject or "\r" in subject:
         out.append("the subject must be one line")
     if len(subject) > 70:
@@ -70,16 +81,25 @@ def approval_hash(con, cfg, draft_id) -> str:
     return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
 
 
-def import_drafts(con, path: Path, now, max_words: int) -> dict:
-    """A JSON list: email, step (1 or 2), subject, body, author, fact, fact_url."""
+def import_drafts(con, path: Path, now, max_words: int, name: str = "") -> dict:
+    """A JSON list: email, step (1 or 2), subject, body, author, fact, fact_url, fact_kind, pattern. Or email and skip: why nobody wrote to them."""
     items = json.loads(Path(path).read_text())
     counts = {"added": 0, "skipped": 0, "problems": []}
     for number, item in enumerate(items, 1):
         step = int(item.get("step", 1))
         author = item.get("author", "unknown")
+        if item.get("skip"):
+            who = con.execute("SELECT source FROM contacts WHERE email=?", (norm_email(item.get("email")),)).fetchone()
+            if who:
+                con.execute("INSERT OR REPLACE INTO blanks VALUES(?,?,?,?)", (who["source"], norm_email(item["email"]), str(item["skip"])[:200], iso(now)))
+            else:
+                counts["problems"].append(f"email {number}: this person is not on the list")
+            continue
         item["body"] = str(item.get("body", "")).replace("\r\n", "\n")
         person = con.execute("SELECT * FROM contacts WHERE email=?", (norm_email(item.get("email")),)).fetchone()
-        issues = problems(item.get("subject", ""), item.get("body", ""), step, max_words)
+        issues = problems(item.get("subject", ""), item.get("body", ""), step, max_words, name)
+        if item.get("fact_kind") and item["fact_kind"] not in FACT_KINDS:
+            issues.append("fact_kind must be signal, standing or segment")
         if author not in AUTHORS:
             issues.append("author must be one of: " + ", ".join(sorted(AUTHORS)))
         if not person:
@@ -90,16 +110,37 @@ def import_drafts(con, path: Path, now, max_words: int) -> dict:
             issues.append("a first email needs one true fact and the page it came from")
         if step == 2 and person and not con.execute("SELECT 1 FROM drafts WHERE contact_id=? AND step=1", (person["id"],)).fetchone():
             issues.append("a follow-up needs a first email")
+        if not issues and step == 2 and norm_subject(item["subject"]) != norm_subject(con.execute("SELECT subject FROM drafts WHERE contact_id=? AND step=1", (person["id"],)).fetchone()["subject"]):
+            issues.append("a follow-up repeats the subject of the first email")
         if issues:
             counts["problems"].append(f"email {number}: " + "; ".join(issues))
             continue
         done = con.execute(
-            "INSERT OR IGNORE INTO drafts(contact_id,step,subject,body,author,fact,fact_url,first_subject,first_body,created_at)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?)",
+            "INSERT OR IGNORE INTO drafts(contact_id,step,subject,body,author,fact,fact_url,first_subject,first_body,created_at,fact_kind,pattern)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
             (person["id"], step, item["subject"].strip(), item["body"].strip(), author, item.get("fact"), item.get("fact_url"),
-             item["subject"].strip(), item["body"].strip(), iso(now))).rowcount
+             item["subject"].strip(), item["body"].strip(), iso(now), item.get("fact_kind"), str(item.get("pattern") or "")[:60] or None)).rowcount
+        con.execute("DELETE FROM blanks WHERE email=?", (person["email"],))
         counts["added" if done else "skipped"] += 1
     return counts
+
+
+def norm_subject(text) -> str:
+    return re.sub(r"(?i)^\s*(re\s*:\s*)+", "", text).strip().lower()
+
+
+def blank_rates(con) -> list[tuple[str, int, int]]:
+    """For each list: its name, how many people were left blank, and how many were looked at."""
+    out = []
+    for r in con.execute("SELECT source, COUNT(*) n FROM blanks GROUP BY source").fetchall():
+        wrote = con.execute("SELECT COUNT(DISTINCT d.contact_id) FROM drafts d JOIN contacts c ON c.id=d.contact_id WHERE c.source=?", (r["source"],)).fetchone()[0]
+        out.append((r["source"], r["n"], r["n"] + wrote))
+    return out
+
+
+def too_many_blanks(con) -> list[str]:
+    return [f'"{source}": {n} of {all_} people were left blank, which is more than 1 in 4. Look for a second true fact for each one, or use a true fact about their kind of business (fact_kind "segment") with the page it came from'
+            for source, n, all_ in blank_rates(con) if n / all_ > MOST_BLANK]
 
 
 def _get(con, draft_id):
@@ -109,12 +150,12 @@ def _get(con, draft_id):
     return row
 
 
-def edit(con, draft_id, subject, body, now, max_words):
+def edit(con, draft_id, subject, body, now, max_words, name=""):
     row = _get(con, draft_id)
     if row["status"] not in ("draft", "approved"):
         raise DraftError(f"this email is already {row['status']}")
     subject, body = subject.strip(), body.replace("\r\n", "\n").strip()
-    issues = problems(subject, body, row["step"], max_words)
+    issues = problems(subject, body, row["step"], max_words, name)
     if issues:
         raise DraftError("; ".join(issues))
     if (subject, body) != (row["subject"], row["body"]):
@@ -127,7 +168,7 @@ def approve(con, cfg, draft_id, now, seen_hash=None):
     row = _get(con, draft_id)
     if row["status"] != "draft":
         raise DraftError(f"this email is already {row['status']}")
-    issues = problems(row["subject"], row["body"], row["step"], cfg["max_words"])
+    issues = problems(row["subject"], row["body"], row["step"], cfg["max_words"], cfg.get("sender", {}).get("name", ""))
     if issues:
         raise DraftError("; ".join(issues))
     digest = approval_hash(con, cfg, draft_id)

@@ -107,9 +107,9 @@ class Base(unittest.TestCase):
             people.import_checks(self.con, path, now)
         return self.con.execute("SELECT id FROM contacts WHERE email=?", (email.lower(),)).fetchone()["id"]
 
-    def draft(self, email="pat@realty.test", step=1, body=BODY, approve=True, author="owner"):
+    def draft(self, email="pat@realty.test", step=1, body=BODY, approve=True, author="owner", subject="your doral office"):
         path = self.root / "d.json"
-        path.write_text(json.dumps([{"email": email, "step": step, "subject": "your doral office", "body": body, "author": author,
+        path.write_text(json.dumps([{"email": email, "step": step, "subject": subject, "body": body, "author": author,
                                      "fact": "two offices", "fact_url": "https://realty.test/team"}]))
         out = drafts.import_drafts(self.con, path, NOW, 120)
         self.assertEqual(out["problems"], [])

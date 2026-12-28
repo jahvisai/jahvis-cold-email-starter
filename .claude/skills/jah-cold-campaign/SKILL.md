@@ -35,20 +35,24 @@ Before anything that costs money, give the full price as "up to" and wait for a 
 
 ## 4. Write
 
-Run `jah-cold-email-writer` on people who passed the address check.
+Want to know if the emails work at all? Before writing, offer to leave some people out by chance: `holdout "<the --source name>" --percent 20`. They get no email, so you can compare later.
+
+Run `jah-cold-email-writer` on people who passed the address check. It mixes the openings and asks across the batch. If more than 1 in 4 people stay blank, it does its second pass before you go on.
 
 ## 5. Load as drafts
 
 - Own sender: `add-people`, `add-checks`, `add-drafts`, then ask the owner to run `review`.
-- Instantly: after the owner approves both emails in `review`, run `export-instantly`. It writes the follow-up too, in `follow_up_body`. The campaign stays paused until the owner turns it on.
+- Instantly: after the owner approves both emails in `review`, run `export-instantly`. It writes the follow-up too, in `follow_up_body`. The export refuses until `stop_sync` and `providers.instantly` are filled in. The campaign stays paused until the owner turns it on.
 
 ## 6. Show the count
 
 Every person must be in exactly one row, and the rows must add up.
 
-| Found | Wrong title or company | Unsure, or the site did not open | Second person at the same firm | No address, or only a hidden or shared one | Address at another business | Address failed the check | No true fact | Drafts ready |
+| Found | Wrong title or company | Unsure or site unreachable | Second person at the same firm | No address, or only a hidden or shared one | Address at another business | Address failed the check | No true fact | Drafts ready |
 |---|---|---|---|---|---|---|---|---|
 
 Then name anything in the target you could not check, and the next step for the owner. Three yeses, never one: yes to the list, yes to each email, yes to turning sending on.
+
+Check the sum before you show it: the row must add up to "Found". Add the blank rate: people with no true fact, divided by people looked at for writing.
 
 Save the count in `campaigns/<date>-<name>.md` so the next run can use the same target and skip everyone already seen.

@@ -15,7 +15,7 @@ Built for about 10 new people a day. It has no monthly fee. You pay for a domain
 
 ## Set up
 
-1. Fork this repo if you want your own copy online, or just clone it:
+1. Install the tools below if you do not have them yet. Then fork this repo if you want your own copy online, or just clone it:
 
    ```
    git clone https://github.com/jahvisai/jahvis-cold-email-starter.git
@@ -27,6 +27,21 @@ Built for about 10 new people a day. It has no monthly fee. You pay for a domain
 3. Fill in `config.json`. Passwords never go in it. Copy `.env.example` to `.env` and type the mailbox password there. Git ignores that file.
 4. Add the mail records. See "Let Claude add the DNS records" below. Then run `python3 -m coldmail check-domain your-sending-domain.com --dkim your-selector`. You should see four lines that say PASS.
 5. Run `python3 -m coldmail doctor`. It lists everything that still blocks real sending.
+
+### Tools to install and connect
+
+| Tool | Why | How to check or connect it | Needed? |
+|---|---|---|---|
+| Git and Python 3.9+ | Download and run the sender | `git --version` and `python3 --version`. On a Mac, `xcode-select --install` gives you both. On Ubuntu or WSL, `sudo apt install git python3` | Yes |
+| Claude Code | Sets things up and writes with you | Install it from the page linked above, open this folder in it, and sign in | Yes |
+| The 5 `jah-cold-*` skills | Find, list, write, answer | Nothing to install. They are in `.claude/skills/` and work when Claude Code is open in this folder. Type `/jah-cold` to see them | Yes |
+| Mailbox company | Sends and gets your mail | Type its mail server names in `config.json` and each password in `.env` | Yes, to send |
+| Cloudflare token | Lets Claude add the DNS records | `CLOUDFLARE_DNS_TOKEN` in `.env` | No |
+| Address checker | Finds dead addresses before you send | Upload the file from `to-check`, download the result | Yes, to send |
+| Instantly API key | Shares stops with Instantly | `INSTANTLY_API_KEY` in `.env` | Only with Instantly |
+| Cloudflare Worker | A stop link in each email | `unsubscribe/README.md` | No |
+
+You type passwords and keys in `.env` yourself. Never paste one in a chat.
 
 ## Let Claude add the DNS records
 
@@ -42,9 +57,31 @@ Four records prove that your email is real: MX, SPF, DKIM and DMARC. If your mai
    python3 -m coldmail dns-setup your-sending-domain.com dns-records.json --reports-to you@your-sending-domain.com --yes
    ```
 
-It never deletes or replaces a record. If one clashes, it stops and changes nothing. Bought the domain somewhere else? Turn DNSSEC off there, add the domain to a free Cloudflare account, and change the nameservers to the two Cloudflare shows you. Or type the records in by hand at the place you bought it.
+It never deletes or replaces a record. If one clashes, it stops and changes nothing.
 
-DMARC starts at `p=none`, which only watches. After two weeks, read the reports. If all your real email passes, run `python3 -m coldmail dns-dmarc your-sending-domain.com quarantine --percent 25`, look at the plan, and add `--yes`. Quarantine means a fake goes to spam. A week later, run it again without `--percent`.
+Copy this to Claude Code, with your own domains filled in:
+
+```
+My sending domain is [SENDING DOMAIN]. My main domain is [MAIN DOMAIN]. Never touch the main one.
+1. Check that my main domain is in never_send_from in config.json. Add it if it is missing.
+2. I will paste the DNS records from my mailbox company. Save them as dns-records.json, in the shape of examples/dns-records.example.json. Do not guess a value.
+3. Run dns-setup without --yes and show me the plan in plain words.
+4. Wait for my yes. Then run it with --yes.
+5. Run check-domain. If a line says FAIL, wait 10 minutes and try again. Then tell me what to fix.
+My Cloudflare token is in .env. Never open or print that file.
+```
+
+**Your domain is at another company?** Pick one:
+
+- **Move only the DNS to Cloudflare (free).** Turn DNSSEC off at the company where you bought the domain, add the domain to a free Cloudflare account, and change the nameservers to the two Cloudflare shows you. Then use the prompt above.
+- **Let Claude click for you.** With the Claude in Chrome extension, sign in to your domain company yourself, open the DNS page of the sending domain, and say:
+
+  ```
+  Look at the DNS records on this page for [SENDING DOMAIN]. Compare them with dns-records.json. Show me a table: already there, missing, and in the way. Change nothing yet. After my yes, add only the missing ones. Never delete or change a record. Stop before any page that asks for money or a password.
+  ```
+- **By hand.** Ask Claude: "Give me the missing records one at a time, with the exact text for each box."
+
+DMARC starts at `p=none`, which only watches. After two weeks, read the reports. If all your real email passes, run `python3 -m coldmail dns-dmarc your-sending-domain.com quarantine`, look at the plan, and add `--yes`. Quarantine asks inboxes to put fakes in spam. If your own mail starts landing in spam, run it again with `none`.
 
 ## Practice first, with made-up people
 
@@ -88,6 +125,14 @@ A person who says stop to one tool must not hear from another. Fill in `stop_syn
 The lists are read again right before each email and each export. A list that is missing, damaged or older than 24 hours stops all sending. Stops are only ever added. Keep the folder private and out of git.
 
 Nothing is sent until `live` is `true`, the inbox test has passed, and you run with `--send`.
+
+## Good emails, checked as a group
+
+- `add-drafts` and the review page compare all waiting emails after taking out names, companies and numbers. When more than 3 in 10 share almost the same subject, opening, second line or closing question, each one gets a note. Rewrite it, or tick the box to keep it.
+- They also flag a follow-up that repeats the first email, a long pasted job title, an old fact written as news, and a claim that needs proof.
+- When more than 1 in 4 people on a list were left blank, you see that too.
+- `check-reply 7 answer.txt` runs the same kind of check on an answer you wrote. You send it yourself.
+- `holdout "my list" --percent 20` leaves some people out by chance before you start. `results` shows bounces, replies, meetings, stops and complaints, also for each `pattern`. Under 200 people it says "too few to judge".
 
 ## Before you pay a mailbox company
 

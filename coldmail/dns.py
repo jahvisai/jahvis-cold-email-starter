@@ -137,7 +137,7 @@ def setup(domain, items, never=(), report_to="", yes=False, call=call) -> list[s
     return [line.replace("will add", "added") for line in lines]
 
 
-def dmarc(domain, policy, percent=100, never=(), yes=False, call=call) -> list[str]:
+def dmarc(domain, policy, never=(), yes=False, call=call) -> list[str]:
     """Moves the DMARC rule from watching (none) to quarantine. Everything else in the record stays."""
     domain = guard(domain, never)
     zone_id = zone(domain, call)
@@ -146,7 +146,7 @@ def dmarc(domain, policy, percent=100, never=(), yes=False, call=call) -> list[s
         raise ConfigError(f"there must be exactly one DMARC record, and there are {len(have)}")
     old = plain(have[0]["content"])
     parts = [p.strip() for p in old.split(";") if p.strip() and not re.match(r"(p|pct)\s*=", p.strip(), re.I)]
-    new = "; ".join([parts[0], f"p={policy}", *([f"pct={percent}"] if percent < 100 else []), *parts[1:]])
+    new = "; ".join([parts[0], f"p={policy}", *parts[1:]])
     lines = [f"now:  {old}", f"next: {new}"]
     if not yes:
         return lines + ["Nothing was changed. Run it again with --yes to change it."]
