@@ -23,4 +23,9 @@ You are helping the owner send a few careful cold emails. Read README.md first.
 
 ## Skills in this folder
 
-- `jah-cold-list`: find and check people. `jah-cold-email-writer`: write the drafts. `jah-cold-email-day`: the daily run.
+Use them in this order. `jah-cold-campaign` runs 1 to 3 for you and stops at drafts.
+
+1. `jah-cold-signals`: the public signs that a company may need the offer now.
+2. `jah-cold-list`: find and check people. Free sources first, Clay or another paid finder only for the gaps.
+3. `jah-cold-email-writer`: write the drafts.
+4. `jah-cold-email-day`: the daily run.

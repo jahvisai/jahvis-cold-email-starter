@@ -60,6 +60,16 @@ If the connection drops in the middle of sending, that email is marked "not sure
 - It does not answer replies for you.
 - It cannot promise the inbox. Test with your own accounts before you start and every month.
 
+## The skills, in the order you use them
+
+| Say this in Claude Code | Skill | What you get |
+|---|---|---|
+| "Find buying signals for my offer" | `jah-cold-signals` | 5 to 8 reasons a company may need you now, each with a free way to check it and an end date |
+| "Build my cold email list" | `jah-cold-list` | People with a true fact, a source page and a checked address. Works free. Clay is optional |
+| "Write my cold emails" | `jah-cold-email-writer` | Drafts for you to approve, and blanks where there is no good fact |
+| "Run today's cold email" | `jah-cold-email-day` | Replies sorted and the day's counts |
+| "Build me a campaign" | `jah-cold-campaign` | The first three in one go, with a count of who was dropped and why |
+
 ## Customize it
 
 - Words: `.claude/skills/jah-cold-email-writer/SKILL.md`

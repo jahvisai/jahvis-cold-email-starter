@@ -1,18 +1,35 @@
 ---
 name: jah-cold-list
-description: Build a small list of the right people for cold email from public records, maps or company sites, with a true fact and a source page for each. Use for "find leads", "build my cold email list" or "who should I email". Not for writing the emails.
+description: Build a small list of the right people for cold email from public records, maps, job posts or company sites, with a true fact, a source page and a checked address for each. Works free, and can use Clay or another paid finder for the gaps. Use for "find leads", "build my cold email list" or "who should I email". Not for writing the emails.
 ---
 
 # Build a small, checked list
 
-Goal: 20 good people beat 500 weak ones. Every row must be a real person who still works there, with a page that proves it.
+Goal: 20 good people beat 500 weak ones. Every row is a real person who still works there, with a page that proves it.
 
-1. **Ask for the target** if AGENTS.md or config does not say: business type, area, size, job title.
-2. **Start from a source anyone may use:** state licence files, a public register, Google Maps, or a trade group's public member page. Skip pages that say the list may not be used for selling, and pages behind a login.
-3. **For each company, find** the person, their own work address as published by them or their company, or given by a paid finder the owner already has, and one true fact with its page address. The fact should be about their work and less than a year old.
-4. **Never guess an address** from a pattern. If you find none, leave the person out.
-5. **Save** a CSV: `email,first_name,last_name,company,title,city,source_url`. Keep the fact and its page in `facts.json` for the writer.
-6. Add them: `python3 -m coldmail add-people list.csv --source "where it came from"`.
-7. **Check the addresses.** Run `to-check to-check.csv`, let the owner upload it to an address checker, save the results as `results.csv`, then run `add-checks results.csv`. Only `ok`, `safe`, `valid` and `deliverable` pass. A catch-all or unknown result does not.
+## Find
 
-Tell the owner how many you looked at, how many had an address and how many passed. Do not print the addresses.
+1. **Target:** use `target.md` and `signals.json`. If there is no target, ask for business type, area, size and job title.
+2. **Start with companies that show a signal now.** Then fill up from a source anyone may use: state licence files, a public register, Google Maps, or a trade group's public member page. With Clay connected, its people and company search is a good free start. Skip pages behind a login and pages that say the list may not be used for selling.
+3. **Find the decision maker** and one true fact about the company or their work, with its page and date. Two kinds count: a **signal** (something that just happened, only until its end date) and a **standing fact** (what they do now, from a page that is still current). Never use a past job or an undated page as news. Copy the sentence that proves it into `quote`.
+
+## Clean before you pay
+
+4. Drop titles that do not buy, chains, and companies outside the area. If you cannot tell the size or the owner, mark the row "unsure" and let the owner decide.
+5. Fix names: remove licence codes and letters after the name (PA, CRS, MBA), "Inc" and "LLC", and capitals.
+6. Keep one person per company, the most senior.
+
+## Find the address
+
+7. **Free first:** an address the person or company shows openly on a public page. Save the page. If a page hides the address from robots, do not decode it: leave it for the owner to read by eye, or use step 8. A shared inbox (info@, office@) is fine only when the owner runs a tiny firm and agrees.
+8. **Then a paid finder, only for the gaps,** if the owner has one. Say the price as "up to" and wait for a yes. With more than 10 people, run 10 first and show the result.
+9. **Never guess** an address from a pattern.
+10. **Match check, every row:** the part after the @ must be the same business as the company in the row. A different business is a wrong match, so drop it.
+
+## Save and check
+
+11. Save `list.csv`: `email,first_name,last_name,company,title,city,source_url`. Save `facts.json`: `{"email", "fact", "quote", "fact_url", "fact_date", "kind": "signal or standing", "signal", "signal_ends"}`.
+12. Run `python3 -m coldmail add-people list.csv --source "where it came from"`.
+13. Run `to-check to-check.csv`, let the owner upload it to an address checker, save the results as `results.csv`, then run `add-checks results.csv`. Only `ok`, `safe`, `valid` and `deliverable` pass. A catch-all or unknown result does not.
+
+Tell the owner how many you looked at and why each one was dropped. Do not print the addresses.
