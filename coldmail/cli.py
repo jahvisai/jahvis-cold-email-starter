@@ -7,7 +7,7 @@ import json
 import shutil
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from pathlib import Path
 
@@ -134,7 +134,8 @@ def command(a, cfg, con, now) -> int:
     elif a.cmd == "add-checks":
         print(json.dumps(people.import_checks(con, path(a.csv), now)))
     elif a.cmd == "to-check":
-        rows = [r["email"] for r in con.execute("SELECT email FROM contacts WHERE status='new' AND check_result IS NULL") if not people.is_blocked(con, r["email"])]
+        old = db.iso(now - timedelta(days=max(cfg["verified_max_age_days"] - 7, 0)))  # a check that runs out within a week counts as old
+        rows = [r["email"] for r in con.execute("SELECT email FROM contacts WHERE status='new' AND (check_result IS NULL OR (check_result='ok' AND checked_at<?))", (old,)) if not people.is_blocked(con, r["email"])]
         with open(path(a.csv), "w", newline="") as handle:
             path(a.csv).chmod(0o600)
             csv.writer(handle).writerows([["email"], *[[r] for r in rows]])

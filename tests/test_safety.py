@@ -426,3 +426,22 @@ class ReviewFindings(Base):
         self.assertEqual(warmup.cap(self.con, self.cfg, "sam@send.test", later), 5)
         self.con.execute("UPDATE drafts SET sent_at=?", (db.iso(later),))
         self.assertEqual(warmup.cap(self.con, self.cfg, "sam@send.test", later + 14 * DAY), 5)
+
+
+class OldChecks(Base):
+    def test_a_check_that_runs_out_can_be_done_again(self):
+        import csv, io
+        from contextlib import redirect_stdout
+        from datetime import datetime, timezone
+        from coldmail import cli
+        now = datetime.now(timezone.utc)
+        for i, days in enumerate((1, 40)):
+            self.person(f"p{i}@f{i}.test")
+            self.con.execute("UPDATE contacts SET check_result='ok', checked_at=? WHERE email=?", (db.iso(now - days * DAY), f"p{i}@f{i}.test"))
+        self.con.commit()
+        (self.root / "config.json").write_text(json.dumps(dict(self.cfg.d)))
+        out = self.root / "to.csv"
+        with redirect_stdout(io.StringIO()):
+            code = cli.main(["--home", str(self.root), "to-check", str(out)])
+        self.assertIn(code, (0, None))
+        self.assertEqual([r["email"] for r in csv.DictReader(out.open())], ["p1@f1.test"])
