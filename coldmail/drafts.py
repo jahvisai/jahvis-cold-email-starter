@@ -16,6 +16,14 @@ BLANKS = re.compile(r"\{\{|\}\}|\{[a-z_ ]+\}|\[[A-Za-z_ ]+\]")
 LINK = re.compile(r"https?://|www\.", re.I)
 BANNED = ("i hope this finds you well", "just following up", "circling back", "quick question", "i came across your profile")
 
+# An email never volunteers what the owner lacks. Answering honestly when asked is for replies.
+NO_PROOF = re.compile(
+    r"\b(no|without|lack(ing)?|haven't got|(don't|do not) (yet )?have)\s+((yet|any|a|many|real|public)\s+)*"
+    r"(case stud(y|ies)|testimonials?|(customer|client|user) (stories|story|reviews?|results|quotes))\b"
+    r"|\b(i|we) (don't|do not) (yet )?have (any )?(customers|clients|users|reviews|results|references)\b"
+    r"|\bno (customers|clients|users|results) yet\b"
+    r"|\bjust getting (started|(this |it )?off the ground)\b", re.I)
+
 
 class DraftError(Exception):
     pass
@@ -40,6 +48,8 @@ def problems(subject: str, body: str, step: int, max_words: int) -> list[str]:
     if "\u2014" in subject + body:
         out.append("there is an em dash")
     out += [f'it says "{b}"' for b in BANNED if b in body.lower()]
+    if NO_PROOF.search(subject + "\n" + body.replace("\u2019", "'")):
+        out.append("it tells the reader what you do not have (customers, results or case studies). Leave that out")
     return out
 
 

@@ -555,6 +555,13 @@ class Lists(Base):
             self.assertTrue(drafts.problems(subject, body, 1, 120), subject)
         self.assertEqual(drafts.problems("your doral office", BODY, 1, 120), [])
 
+    def test_never_volunteers_missing_proof(self):
+        for bad in ("No customer stories yet.", "We don\u2019t have any case studies.", "I do not have results yet", "no case study yet",
+                    "We have no clients yet", "I'm just getting this off the ground"):
+            self.assertTrue(drafts.problems("hi", bad, 1, 120), bad)
+        for fine in ("Your listing has no reviews from this year.", "Nothing sends without your yes.", "No sign-up needed.", "Do clients wait on you?"):
+            self.assertEqual(drafts.problems("hi", fine, 1, 120), [], fine)
+
 
 class Training(Base):
     def test_tags_are_true(self):

@@ -37,6 +37,7 @@ It only reaches people who did not answer. Give something they can use without r
 - A made-up number, customer, result or deadline. A claim that you met, used or loved something when you did not.
 - "I hope this finds you well", "quick question", "circling back", em dashes, blanks like [NAME].
 - More than one ask.
+- Our lack of customers, case studies, reviews or results. Never bring it up. Leave proof out and let the useful free thing do the work. Never hint at proof that does not exist.
 
 ## Save
 
