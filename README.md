@@ -48,7 +48,15 @@ By default a reader answers "stop" and the sender blocks them (English and Spani
 
 Stops can land in the spam folder. Run `python3 -m coldmail folders`, then add the spam folder's name to `folders` in `config.json`.
 
- Nothing is sent until `live` is `true`, the inbox test has passed, and you run with `--send`.
+Nothing is sent until `live` is `true`, the inbox test has passed, and you run with `--send`.
+
+## Before the first real email
+
+1. `python3 -m coldmail add-people list.csv --source "where the list came from"`
+2. `python3 -m coldmail to-check to-check.csv` writes the addresses that need a check. Upload that file to an address checker.
+3. `python3 -m coldmail add-checks results.csv` reads the checker's answer. Only addresses it calls good can get an email.
+4. `python3 -m coldmail inbox-test send --help` shows how to test with at least 10 inboxes you own. Then use `inbox-test record`.
+5. `python3 -m coldmail doctor` lists what is still missing.
 
 ## A normal day
 

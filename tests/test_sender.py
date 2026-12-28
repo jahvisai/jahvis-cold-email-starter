@@ -266,9 +266,11 @@ class Reading(Base):
             self.assertEqual(self.kind(text), "stop", text)
 
     def test_spanish(self):
-        for text in ("No me escribas m\u00e1s", "Baja", "Por favor dame de baja", "No quiero recibir estos correos", "Qu\u00edtame de la lista", "No, gracias", "Dejen de enviar esto"):
+        for text in ("No me escribas m\u00e1s", "Baja", "Por favor dame de baja", "No quiero recibir estos correos", "Qu\u00edtame de la lista", "No, gracias", "Dejen de enviar esto", "S\u00e1came de la lista",
+                     "No env\u00eden m\u00e1s correos", "No me vuelvan a escribir", "Elimina mi correo", "Cancelar suscripci\u00f3n", "No me molesten m\u00e1s", "Remove us from your list"):
             self.assertEqual(self.kind(text, headers="Content-Type: text/plain; charset=utf-8\r\n"), "stop", text)
-        for text in ("S\u00ed, env\u00edamelo", "Me interesa, no me llamo Pat pero mando el correo", "El precio es m\u00e1s bajo?"):
+        for text in ("S\u00ed, env\u00edamelo", "Me interesa, no me llamo Pat pero mando el correo", "El precio es m\u00e1s bajo?",
+                     "No me enviaste el enlace, \u00bfme lo mandas?", "No me contact\u00f3 nadie", "Qu\u00edtame una duda", "No quiero m\u00e1s demoras"):
             self.assertEqual(self.kind(text, headers="Content-Type: text/plain; charset=utf-8\r\n"), "reply", text)
 
     def test_folder_names(self):
@@ -574,9 +576,9 @@ class Lists(Base):
         out = self.root / "i.csv"
         self.person(); self.draft(); self.draft(step=2, approve=False)
         self.assertEqual(report.export_instantly(self.con, self.cfg, out, NOW)["left_out"], 1)  # follow-up not approved
-        self.con.execute("DELETE FROM drafts WHERE step=2")
+        self.con.execute("DELETE FROM drafts WHERE step=2"); out = self.root / "i2.csv"
         self.assertEqual(report.export_instantly(self.con, self.cfg, out, NOW + timedelta(days=31))["left_out"], 1)  # old check
-        self.con.execute("UPDATE drafts SET body='changed'")
+        self.con.execute("UPDATE drafts SET body='changed'"); out = self.root / "i3.csv"
         self.assertEqual(report.export_instantly(self.con, self.cfg, out, NOW)["left_out"], 1)  # not the approved text
 
     def test_stops_are_pulled_in_before_people_are_handed_over(self):
@@ -586,6 +588,29 @@ class Lists(Base):
         self.assertEqual(report.export_instantly(self.con, self.cfg, self.root / "i.csv", NOW)["written"], 0)
         with self.assertRaises(ConfigError):
             run.pull_stops(self.con, self.cfg, NOW, fetch=lambda cfg: 1 / 0)
+
+    def test_a_stop_holds_the_whole_company(self):
+        self.person(); self.person("kim@realty.test"); self.draft(); self.go(); self.draft("kim@realty.test")
+        self.reply("Do not contact anyone at our company"); self.go(NOW + timedelta(hours=1))
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(report.export_instantly(self.con, self.cfg, self.root / "i.csv", NOW)["written"], 0)
+
+    def test_coworker_who_says_stop_is_blocked_too(self):
+        self.person(); self.draft(); self.go()
+        self.reply("Pat no longer works here. Remove me from your list.", frm="kim@realty.test"); self.go()
+        self.assertTrue(people.is_blocked(self.con, "kim@realty.test") and people.is_blocked(self.con, "pat@realty.test"))
+
+    def test_export_never_overwrites_or_changes_text(self):
+        out = self.root / "i.csv"; out.write_text("old list")
+        with self.assertRaises(ConfigError):
+            report.export_instantly(self.con, self.cfg, out, NOW)
+        self.assertEqual(out.read_text(), "old list")
+        self.person(); self.draft(); self.con.execute("UPDATE contacts SET company='+1 Realty'")
+        self.assertEqual(report.export_instantly(self.con, self.cfg, self.root / "i2.csv", NOW)["written"], 0)
+
+    def test_nothing_ready_says_why(self):
+        self.person(); self.draft(); self.con.execute("UPDATE contacts SET check_result=NULL")
+        self.assertIn("1 approved, waiting: the address was not checked", run.waiting(self.con, self.cfg, NOW))
 
     def test_follow_up_is_short(self):
         self.assertTrue(drafts.problems("hi", "word " * 61, 2, 120))

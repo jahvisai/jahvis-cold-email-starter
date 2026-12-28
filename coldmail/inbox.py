@@ -18,17 +18,24 @@ from .db import event, halt, iso
 from .people import block
 
 STOP = re.compile(
-    r"\b(unsubscribe|unsub|opt(\s|-)?(me\s)?out|remove (me|my)|take me off|off (your|this|the) (mailing )?list"
+    r"\b(unsubscribe|unsub|opt(\s|-)?((me|us)\s)?out|remove (me|my|us|our)|take (me|us) off|off (your|this|the) (mailing )?list"
     r"|stop (e-?mailing|contacting|sending|messaging|writing)|(do not|don'?t|dont|never) (ever )?(e-?mail|contact|message|send|write|reach)"
     r"|no more (e-?mails?|messages)|no further (e-?mails?|contact|messages|correspondence)|lose my (e-?mail|address|number)"
     r"|delete my|cease|refrain from|rather not (receive|get|hear)|not (wish|want) to (receive|get|hear)|leave me alone"
     r"|reported|report(ing)? (you|this)|this is spam)\b"
     r"|^[ \t]*(please )?(stop|remove)( thanks| thank you| please)?[ \t\r.!]*$", re.I | re.M)
 # Spanish, because many US readers answer in it. A missed stop is the worst mistake this program can make.
+# Command forms only: "no me enviaste el enlace" is a question from someone interested, not a stop.
 STOP_ES = re.compile(
-    r"\bno (me|nos) (vuelvas? a )?(escrib|contact|env[i\u00ed]|mand)\w*|\bno me llame[ns]?\b|\b(d[ae]r?(me|nos)|d[e\u00e9]n?(me|nos)) de baja\b|\bdarme de baja\b"
-    r"|\bno (quiero|deseo) (recibir|m[a\u00e1]s)\b|\bno m[a\u00e1]s (correos|mensajes|emails?)\b|\b(qu[i\u00ed]t|elim[i\u00ed]n|b[o\u00f3]rr|s[a\u00e1]qu)[ae]n?(me|nos)\b"
-    r"|\bdej[ae]n? de (escribir|enviar|mandar|contactar)\w*|^[ \t]*(baja|alto|cancelar)[ \t\r.!]*$", re.I | re.M)
+    r"\bno (me |nos )?(vuelva[sn]? a )(escrib|contact|envi|mand|molest)\w*"
+    r"|\bno (me|nos) (escrib(as?|[a\u00e1]is|an)|contacte[sn]?|env[i\u00ed]e[sn]?|mande[sn]?|moleste[sn]?|llame[ns]?)\b"
+    r"|\bno (env[i\u00ed]e[sn]?|mande[sn]?|escriba[sn]?) m[a\u00e1]s\b"
+    r"|\b(d[ae]r?(me|nos)|d[e\u00e9]n?(me|nos)) de baja\b"
+    r"|\bno (quiero|queremos|deseo|deseamos) (recibir|m[a\u00e1]s (correos|mensajes|e-?mails?))\b|\bno m[a\u00e1]s (correos|mensajes|e-?mails?)\b"
+    r"|\b(qu[i\u00ed]t|elim[i\u00ed]n|b[o\u00f3]rr|s[a\u00e1](qu|c))[ae]n?(me|nos)\b(?=\s+(de (la|su|tu|esta|sus|tus|estas)\b|ya\b|por favor\b)|\s*[.!,]|\s*$)"
+    r"|\b(quitar|sacar|eliminar|borrar)(me|nos) de\b|\b(elimin|borr)(a|e|en|ar) mis? (correo|e-?mail|datos|direcci[o\u00f3]n|informaci[o\u00f3]n)\b"
+    r"|\bcancel(ar|a|e|en) (mi |la |esta )?suscripci[o\u00f3]n\b|\bdesuscr[i\u00ed]b\w*"
+    r"|\bdej[ae]n? de (escribir|enviar|mandar|contactar|molestar)\w*|^[ \t]*(baja|alto|cancelar)[ \t\r.!]*$", re.I | re.M)
 BARE_NO = re.compile(r"^[ \t]*no,?( thanks| thank you| gracias)?[ \t\r.!]*$", re.I | re.M)
 AWAY = re.compile(r"\b(out of (the )?office|automatic reply|auto-?reply|autoreply|on vacation|on leave|away from my desk|ooo)\b", re.I)
 GONE = re.compile(r"\b(no longer (works?|with|employed|at)|has left the (company|firm))\b", re.I)
@@ -198,6 +205,8 @@ def handle(con, cfg, box_email, raw: bytes, now) -> str:
         elif person is not None:
             if kind in ("complaint", "gone"):
                 block(con, now, person["email"], "spam complaint" if kind == "complaint" else "left the company")
+                if kind == "gone" and says_stop(text):  # the coworker who told us also asked us to stop
+                    block(con, now, sender_of(msg), "asked to stop")
             elif kind == "bounce_hard":
                 block(con, now, person["email"], "bounce")
             elif kind in ("away", "bounce_soft"):

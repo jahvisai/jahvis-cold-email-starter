@@ -16,7 +16,8 @@ from datetime import timedelta
 
 from .db import get_state, iso, parse
 from .drafts import approval_hash
-from .people import is_blocked
+from .config import ConfigError
+from .people import company_is_taken, is_blocked
 
 
 def report(con, cfg, now) -> str:
@@ -111,9 +112,11 @@ def write_training(con, cfg, path: Path, private_removed=False) -> int:
 def export_instantly(con, cfg, path: Path, now) -> dict:
     """For the version run in Instantly. Same checks as our own sender. Call it only after stops were pulled in."""
     counts = {"written": 0, "with_follow_up": 0, "left_out": 0}
-    safe = lambda v: "'" + v if (v or "")[:1] in ("=", "+", "-", "@") else (v or "")
+    risky = lambda *texts: any((t or "")[:1] in ("=", "+", "-", "@") for t in texts)  # a spreadsheet would run it as a formula
     as_approved = lambda d: d["status"] == "approved" and approval_hash(con, cfg, d["id"]) == d["approved_hash"]
-    with open(path, "w", newline="", encoding="utf-8") as handle:
+    if Path(path).exists():
+        raise ConfigError("that file already exists. Pick a new name, so the last list is not lost")
+    with open(path, "x", newline="", encoding="utf-8") as handle:
         os.chmod(path, 0o600)
         writer = csv.writer(handle)
         writer.writerow(["email", "first_name", "last_name", "company_name", "subject_line", "email_body", "follow_up_body"])
@@ -122,11 +125,13 @@ def export_instantly(con, cfg, path: Path, now) -> dict:
             old = not r["checked_at"] or now - parse(r["checked_at"]) > timedelta(days=cfg["verified_max_age_days"])
             second = con.execute("SELECT * FROM drafts WHERE contact_id=? AND step=2 AND status IN ('draft','approved')", (r["contact_id"],)).fetchone()
             if (r["check_result"] != "ok" or old or r["person"] != "new" or is_blocked(con, r["email"]) or not as_approved(r)
+                    or company_is_taken(con, r["contact_id"], r["email"])
+                    or risky(r["first_name"], r["last_name"], r["company"], r["subject"], r["body"], second["body"] if second else "")
                     or (second and not as_approved(second))):  # a follow-up nobody approved would be lost without a word
                 counts["left_out"] += 1
                 continue
-            writer.writerow([r["email"], safe(r["first_name"]), safe(r["last_name"]), safe(r["company"]), safe(r["subject"]), safe(r["body"]),
-                             safe(second["body"]) if second else ""])
+            writer.writerow([r["email"], r["first_name"], r["last_name"], r["company"], r["subject"], r["body"],
+                             second["body"] if second else ""])
             # Handed over: this sender must never also email them.
             con.execute("UPDATE drafts SET status='cancelled' WHERE contact_id=? AND status IN ('draft','approved')", (r["contact_id"],))
             con.execute("UPDATE contacts SET status='handed to Instantly' WHERE id=?", (r["contact_id"],))

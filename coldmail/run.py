@@ -11,12 +11,12 @@ import urllib.request
 from contextlib import contextmanager
 from datetime import datetime, time, timedelta, timezone
 
-from .config import URL, ConfigError, LOCAL, domain_of, secret
+from .config import URL, ConfigError, LOCAL, secret
 from .db import event, get_state, halt, iso, parse, set_state
 from .drafts import approval_hash
 from .inbox import check_limits, open_imap, read_mailbox
 from .message import build
-from .people import FREE_MAIL, ListError, block, export_blocked, is_blocked, sync_dnc_files
+from .people import ListError, block, company_is_taken, export_blocked, is_blocked, sync_dnc_files
 
 
 class Busy(Exception):
@@ -158,12 +158,8 @@ def why_not(con, cfg, draft, person, first, now) -> str | None:
             return "the first email has not gone out"
         if business_days_between(cfg, parse(first["sent_at"]), now) < cfg["follow_up_business_days"]:
             return "too soon after the first email"
-    host = domain_of(person["email"])
-    if draft["step"] == 1 and host not in FREE_MAIL:
-        other = con.execute("SELECT 1 FROM contacts WHERE id<>? AND status IN ('active','replied') AND substr(email, instr(email,'@')+1)=?",
-                            (person["id"], host)).fetchone()
-        if other:
-            return "someone else at this company is already in a conversation"
+    if draft["step"] == 1 and company_is_taken(con, person["id"], person["email"]):
+        return "someone else at this company is already in a conversation, or asked you to stop"
     return None
 
 
@@ -183,6 +179,18 @@ def next_draft(con, cfg, box, now):
         if reason == CHANGED:  # the footer or the first subject changed: show it on the page again
             con.execute("UPDATE drafts SET status='draft', approved_hash=NULL, approved_at=NULL WHERE id=?", (draft["id"],))
     return None
+
+
+def waiting(con, cfg, now) -> list[str]:
+    """Why approved emails are not going out, counted, so "nothing ready" is never a riddle."""
+    counts = {}
+    for draft in con.execute("SELECT * FROM drafts WHERE status='approved'").fetchall():
+        person = con.execute("SELECT * FROM contacts WHERE id=?", (draft["contact_id"],)).fetchone()
+        first = con.execute("SELECT * FROM drafts WHERE contact_id=? AND step=1", (draft["contact_id"],)).fetchone() if draft["step"] == 2 else None
+        reason = why_not(con, cfg, draft, person, first, now)
+        if reason:
+            counts[reason] = counts.get(reason, 0) + 1
+    return [f"{n} approved, waiting: {reason}" for reason, n in sorted(counts.items())]
 
 
 def not_sure(con, now, draft, person, detail):
@@ -347,6 +355,8 @@ def run_once(con, cfg, now=None, send=False, imap=open_imap, smtp=open_smtp, fet
             out["sent"] += 1
         else:
             out["why"].append(result)
+    if "nothing ready" in out["why"]:
+        out["why"] += waiting(con, cfg, now)
     if get_state(con, "halt"):
         alert(cfg, "sending is stopped: " + get_state(con, "halt"))
     return out

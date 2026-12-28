@@ -33,7 +33,7 @@ def parser():
     c = add("inbox-test", "send a test to your own inboxes, or record the result"); c.add_argument("action", choices=["send", "record"]); c.add_argument("--subject", default="Notes from today"); c.add_argument("--body-file"); c.add_argument("--in-inbox", type=int); c.add_argument("--total", type=int)
     c = add("block", "never email this address or @domain again"); c.add_argument("value"); c.add_argument("--reason", default="added by hand")
     c = add("block-file", "block everyone in a CSV"); c.add_argument("csv")
-    add("replies", "show replies that need a label")
+    add("replies", "show new replies, and the ones read as a stop")
     c = add("label", "correct the label on a reply"); c.add_argument("reply", type=int); c.add_argument("label", choices=inbox.LABELS)
     add("sort-replies", "let the model on this computer label new replies")
     add("report", "the counts")
@@ -135,8 +135,8 @@ def command(a, cfg, con, now) -> int:
         people.export_blocked(con, cfg.data_dir / "do-not-contact.csv")
         print(f"{len(rows)} blocked.")
     elif a.cmd == "replies":
-        for r in con.execute("SELECT i.*, c.first_name, c.company FROM inbound i JOIN contacts c ON c.id=i.contact_id WHERE i.kind='reply' AND COALESCE(i.label_by,'')<>'owner' ORDER BY i.id"):
-            print(clean(f"[{r['id']}] {r['first_name']}, {r['company']} (label: {r['label'] or 'none'})\n{r['text']}\n"))
+        for r in con.execute("SELECT i.*, c.first_name, c.company FROM inbound i JOIN contacts c ON c.id=i.contact_id WHERE i.kind IN ('reply','stop') AND COALESCE(i.label_by,'')<>'owner' ORDER BY i.id"):
+            print(clean(f"[{r['id']}] {r['first_name']}, {r['company']} ({'read as a stop and blocked. Not a stop? Answer by hand' if r['kind'] == 'stop' else 'label: ' + (r['label'] or 'none')})\n{r['text']}\n"))
     elif a.cmd == "label":
         row = con.execute("SELECT i.*, c.email FROM inbound i JOIN contacts c ON c.id=i.contact_id WHERE i.id=?", (a.reply,)).fetchone()
         if not row:
@@ -163,10 +163,12 @@ def command(a, cfg, con, now) -> int:
     elif a.cmd == "export-instantly":
         with run.one_at_a_time(cfg):
             run.pull_stops(con, cfg, now)
+            if run.off_switch(cfg) or db.get_state(con, "halt"):
+                raise ConfigError("sending is stopped, so nobody is handed over. Run doctor to see why")
             out = report.export_instantly(con, cfg, path(a.csv), now)
         print(f"{out['written']} people written, {out['with_follow_up']} with a follow-up. This sender will not email them.")
         if out["left_out"]:
-            print(f"- {out['left_out']} left out: blocked, not checked in the last {cfg['verified_max_age_days']} days, changed after you approved, or the follow-up is not approved yet.")
+            print(f"- {out['left_out']} left out: blocked, not checked in the last {cfg['verified_max_age_days']} days, changed after you approved, a coworker is already in a conversation or said stop, the follow-up is not approved yet, or a text starts with = + - or @.")
     elif a.cmd == "export-training":
         print(f"{report.write_training(con, cfg, path(a.jsonl), a.private_details_removed)} records written.")
     return 0
