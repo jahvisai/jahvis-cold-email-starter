@@ -20,6 +20,8 @@ def footer(cfg, link: str | None) -> str:
     stop = "Reply stop and I will not email you again."
     if link:
         stop = f"Reply stop, or use this link, and I will not email you again: {link}"
+    if s.get("spanish_stop_line"):
+        stop += "\nResponda baja y no le escribo m\u00e1s."
     return f"{s['name']}, {s['company']}\n{s['postal_address']}\n{s['ad_notice']}\n{stop}"
 
 

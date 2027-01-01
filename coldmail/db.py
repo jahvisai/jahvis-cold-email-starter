@@ -26,6 +26,15 @@ CREATE TABLE IF NOT EXISTS inbound(
 CREATE TABLE IF NOT EXISTS folders(
   mailbox TEXT, folder TEXT, uidvalidity TEXT, last_uid INTEGER, PRIMARY KEY(mailbox, folder));
 CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, at TEXT NOT NULL, kind TEXT NOT NULL, contact_id INTEGER, detail TEXT);
+CREATE TABLE IF NOT EXISTS warmup(id INTEGER PRIMARY KEY, at TEXT NOT NULL, mailbox TEXT NOT NULL, kind TEXT NOT NULL, n INTEGER NOT NULL, total INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS friends(
+  id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE, first_name TEXT NOT NULL, known TEXT, added_at TEXT NOT NULL, mailbox TEXT,
+  last_at TEXT, sent INTEGER NOT NULL DEFAULT 0, unanswered INTEGER NOT NULL DEFAULT 0, answers INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS friend_notes(friend_id INTEGER NOT NULL, at TEXT NOT NULL, hash TEXT NOT NULL UNIQUE, message_id TEXT);
+CREATE TABLE IF NOT EXISTS stop_review(
+  inbound_id INTEGER PRIMARY KEY REFERENCES inbound(id), hold_all INTEGER NOT NULL, done_at TEXT, answer TEXT);
+CREATE TABLE IF NOT EXISTS stop_maybe(inbound_id INTEGER NOT NULL, contact_id INTEGER NOT NULL, why TEXT NOT NULL, PRIMARY KEY(inbound_id, contact_id));
+CREATE TABLE IF NOT EXISTS blanks(source TEXT NOT NULL, email TEXT NOT NULL, reason TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY(source, email));
 CREATE TABLE IF NOT EXISTS state(key TEXT PRIMARY KEY, value TEXT);
 """
 
@@ -46,6 +55,10 @@ def connect(data_dir: Path) -> sqlite3.Connection:
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA foreign_keys=ON")
     con.executescript(SCHEMA)
+    have = {r["name"] for r in con.execute("PRAGMA table_info(drafts)")}
+    for column in ("fact_kind", "pattern"):  # files made by an older version
+        if column not in have:
+            con.execute(f"ALTER TABLE drafts ADD COLUMN {column} TEXT")
     os.chmod(path, 0o600)
     return con
 

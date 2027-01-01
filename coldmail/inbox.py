@@ -13,9 +13,11 @@ import urllib.request
 from datetime import timedelta
 from email.utils import getaddresses
 
+from . import notes
 from .config import LOCAL, norm_email, secret
-from .db import event, halt, iso
+from .db import event, halt, iso, set_state
 from .people import block
+from .stops import matches, queue
 
 STOP = re.compile(
     r"\b(unsubscribe|unsub|opt(\s|-)?((me|us)\s)?out|remove (me|my|us|our)|take (me|us) off|off (your|this|the) (mailing )?list"
@@ -23,7 +25,7 @@ STOP = re.compile(
     r"|no more (e-?mails?|messages)|no further (e-?mails?|contact|messages|correspondence)|lose my (e-?mail|address|number)"
     r"|delete my|cease|refrain from|rather not (receive|get|hear)|not (wish|want) to (receive|get|hear)|leave me alone"
     r"|reported|report(ing)? (you|this)|this is spam)\b"
-    r"|^[ \t]*(please )?(stop|remove)( thanks| thank you| please)?[ \t\r.!]*$", re.I | re.M)
+    r"|^[ \t]*(please )?(stop|remove)( thanks| thank you| please)?[ \t\r.!]*$|\A\s*(please )?stop[.!]", re.I | re.M)
 # Spanish, because many US readers answer in it. A missed stop is the worst mistake this program can make.
 # Command forms only: "no me enviaste el enlace" is a question from someone interested, not a stop.
 STOP_ES = re.compile(
@@ -92,6 +94,13 @@ def body_text(msg) -> str:
     except (LookupError, UnicodeError):
         text = (part.get_payload(decode=True) or b"").decode("utf-8", "replace")
     return _html_to_text(text) if part.get_content_type() == "text/html" else text
+
+
+def body_text_safe(msg) -> str:
+    try:
+        return "\n" + body_text(msg)
+    except Exception:  # noqa: BLE001 - the raw text is still searched
+        return ""
 
 
 def says_stop(text) -> bool:
@@ -185,18 +194,41 @@ def handle(con, cfg, box_email, raw: bytes, now) -> str:
         event(con, now, "unreadable")
     text = text.encode("utf-8", "replace").decode("utf-8")
     cid = find_contact(con, msg, kind if readable else "complaint", raw)
+    if cid is None:
+        machine = kind in ("bounce_hard", "bounce_soft", "complaint")
+        words = header(msg, "Subject") + "\n" + text
+        stop = kind in ("stop", "reply", "gone") and (says_stop(words) or says_no(text) or bool(re.match(r"^\s*(stop|unsubscribe|remove)\b", header(msg, "Subject"), re.I)))
+        ids = re.findall(r"<[^<>\s]{1,250}>", header(msg, "In-Reply-To") + " " + header(msg, "References") + " " + (everything(msg, raw) if machine else ""))
+        friend = notes.who(con, ids, addresses_in(msg, "From", "Reply-To") if msg.keys() else [], everything(msg, raw) if machine or stop or not readable else "")
+        if friend:
+            warm = notes.incoming(con, now, box_email, friend, "" if machine else sender_of(msg), kind, stop, readable)
+            whole = raw[:200_000].decode("utf-8", "replace") + body_text_safe(msg)
+            about = stop and matches(con, box_email, header(msg, "Subject"), whole, sender_of(msg))
+            number = con.execute("INSERT INTO inbound(mailbox,message_key,kind,at,text) VALUES(?,?,?,?,'')", (box_email, key, "stop" if about else "warm", iso(now))).lastrowid
+            if about:  # their stop may also be about someone on the cold list, who waits until the owner has looked
+                queue(con, now, number, box_email, header(msg, "Subject"), text, whole, sender_of(msg))
+            check_limits(con, cfg, now)
+            return warm
     if kind in ("bounce_hard", "bounce_soft", "complaint") and not (cid and con.execute(
             "SELECT 1 FROM drafts WHERE contact_id=? AND status IN ('sent','sending','unknown')", (cid,)).fetchone()):
         event(con, now, "unmatched_" + kind)  # anyone can fake one of these, so it only shows in the report
         return "other"
     newsletter = header(msg, "List-Id") or header(msg, "List-Unsubscribe")
-    if cid is None and (kind != "stop" or newsletter or (readable and not says_stop(text + "\n" + header(msg, "Subject")))):
+    if cid is None and not newsletter and readable and kind in ("gone", "reply"):
+        words = header(msg, "Subject") + "\n" + text
+        if says_stop(words) or says_no(text):
+            kind = "stop"
+        elif kind == "reply" and maybe_reply(con, box_email, header(msg, "Subject"), raw[:200_000].decode("utf-8", "replace") + body_text_safe(msg), sender_of(msg)):
+            return keep_unclear(con, now, box_email, key, msg, raw, text)
+    if cid is None and (kind != "stop" or newsletter or (readable and not says_stop(text + "\n" + header(msg, "Subject")) and not says_no(text))):
         return "other"  # normal mail that is not about a cold email; nothing is stored
     person = con.execute("SELECT * FROM contacts WHERE id=?", (cid,)).fetchone() if cid else None
     con.execute("BEGIN IMMEDIATE")
     try:
-        con.execute("INSERT INTO inbound(mailbox,message_key,contact_id,kind,at,text) VALUES(?,?,?,?,?,?)",
-                    (box_email, key, cid, kind, iso(now), text if cid else ""))
+        number = con.execute("INSERT INTO inbound(mailbox,message_key,contact_id,kind,at,text) VALUES(?,?,?,?,?,?)",
+                             (box_email, key, cid, kind, iso(now), text if cid else "")).lastrowid
+        if kind == "stop" and cid is None:
+            queue(con, now, number, box_email, header(msg, "Subject"), text, raw[:200_000].decode("utf-8", "replace") + body_text_safe(msg), sender_of(msg))
         event(con, now, kind, cid)
         if kind == "stop":
             sender = sender_of(msg)
@@ -221,6 +253,32 @@ def handle(con, cfg, box_email, raw: bytes, now) -> str:
         raise
     check_limits(con, cfg, now)
     return kind
+
+
+SAYS_NO = re.compile(r"\A\W*(no,? ?(thanks|thank you|gracias)|not interested|no me interesa|we('re| are) not interested)\b", re.I)
+
+
+def says_no(text) -> bool:
+    return bool(SAYS_NO.match(text)) and len(text.split()) <= 40
+
+
+def maybe_reply(con, mailbox, subject, everything, sender) -> bool:
+    """An answer that came from another address: it names an address we wrote to, or has our subject after "Re:"."""
+    why = set(matches(con, mailbox, subject if re.match(r"\s*(re|rv)\s*:", subject, re.I) else "", everything, sender).values())
+    return bool(why & {"their address is in the email", "same subject as our email"})
+
+
+def keep_unclear(con, now, mailbox, key, msg, raw, text) -> str:
+    """Not a stop, but maybe their answer. The person waits until the owner says who it was."""
+    con.execute("BEGIN IMMEDIATE")
+    try:
+        number = con.execute("INSERT INTO inbound(mailbox,message_key,contact_id,kind,at,text) VALUES(?,?,?,?,?,?)", (mailbox, key, None, "reply", iso(now), "")).lastrowid
+        queue(con, now, number, mailbox, header(msg, "Subject"), text, raw[:200_000].decode("utf-8", "replace") + body_text_safe(msg), sender_of(msg))
+        con.execute("COMMIT")
+    except BaseException:
+        con.execute("ROLLBACK")
+        raise
+    return "unclear"
 
 
 def check_limits(con, cfg, now):
@@ -251,11 +309,34 @@ def open_imap(box):
     return client
 
 
+SPAM_NAME = re.compile(r"(^|[./])(spam|junk|junk e-?mail|bulk( mail)?|correo no deseado)$", re.I)
+
+
+def list_folders(client) -> list[tuple[str, str]]:
+    """Each folder as (flags, name). A name with odd letters comes as a pair, with the name in the second part."""
+    out = []
+    for row in _ok(client.list()):
+        if isinstance(row, tuple):
+            head, name = row[0].decode("utf-8", "replace"), row[1].decode("utf-8", "replace")
+        elif isinstance(row, bytes) and row.strip().startswith(b"("):
+            head = row.decode("utf-8", "replace")
+            name = re.sub(r'^\(.*?\) (".*?"|NIL) ', "", head).strip('"')
+        else:
+            continue
+        out.append((head.partition(")")[0].lower(), name.replace('\\"', '"').replace("\\\\", "\\")))
+    return out
+
+
+def spam_folders(box, client) -> list[str]:
+    """The folders the mail company marks as junk, or that are named so, plus any the owner added."""
+    found = [name for flags, name in list_folders(client) if "\\noselect" not in flags and ("\\junk" in flags or SPAM_NAME.search(name))]
+    return list(dict.fromkeys([*found, *box.get("spam_folders", [])]))
+
+
 def folder_names(box, opener=open_imap) -> list[str]:
     client = opener(box)
     try:
-        rows = [r.decode("utf-8", "replace") for r in _ok(client.list()) if isinstance(r, bytes)]
-        return [re.sub(r'^\(.*?\) (".*?"|NIL) ', "", r).strip('"') for r in rows]
+        return [name for _, name in list_folders(client)]
     finally:
         client.logout()
 
@@ -272,8 +353,9 @@ def read_mailbox(con, cfg, box, now, opener=open_imap) -> dict:
     counts: dict[str, int] = {}
     client = opener(box)
     try:
-        for folder in box.get("folders") or ["INBOX"]:
-            _ok(client.select('"' + folder.replace('"', "") + '"', readonly=True))
+        spam = spam_folders(box, client)
+        for folder in dict.fromkeys([*(box.get("folders") or ["INBOX"]), *spam]):
+            _ok(client.select('"' + folder.replace("\\", "\\\\").replace('"', '\\"') + '"', readonly=True))
             validity = (client.response("UIDVALIDITY")[1] or [None])[0]
             if not validity:
                 raise imaplib.IMAP4.error("the mail server did not number its messages")
@@ -295,6 +377,7 @@ def read_mailbox(con, cfg, box, now, opener=open_imap) -> dict:
                 last = uid
                 con.execute("INSERT INTO folders VALUES(?,?,?,?) ON CONFLICT(mailbox,folder) DO UPDATE SET uidvalidity=excluded.uidvalidity,"
                             " last_uid=excluded.last_uid", (box["email"], folder, validity, last))
+        set_state(con, "spam_folder:" + box["email"], ", ".join(spam) or None)
     finally:
         try:
             client.logout()
@@ -304,6 +387,7 @@ def read_mailbox(con, cfg, box, now, opener=open_imap) -> dict:
 
 
 LABELS = ("interested", "not_now", "stop", "wrong_person", "angry", "other")
+OWNER_LABELS = (*LABELS, "meeting")  # only a person can say that a meeting was held
 
 
 def sort_replies(con, cfg, now, ask=None) -> dict:
@@ -311,10 +395,14 @@ def sort_replies(con, cfg, now, ask=None) -> dict:
     ask = ask or ask_local
     counts: dict[str, int] = {}
     for row in con.execute("SELECT * FROM inbound WHERE kind='reply' AND label IS NULL AND contact_id IS NOT NULL").fetchall():
-        label = ask(cfg["local_model"], row["text"][:4000])
+        by = cfg["local_model"]
+        if says_stop(row["text"]):  # the fixed rules always go first. The model never sees a clear stop.
+            label, by = "stop", "rule"
+        else:
+            label = ask(cfg["local_model"], row["text"][:4000])
         if label not in LABELS:
             label = "other"
-        con.execute("UPDATE inbound SET label=?, label_by=? WHERE id=?", (label, cfg["local_model"], row["id"]))
+        con.execute("UPDATE inbound SET label=?, label_by=? WHERE id=?", (label, by, row["id"]))
         if label in ("stop", "angry"):
             address = con.execute("SELECT email FROM contacts WHERE id=?", (row["contact_id"],)).fetchone()["email"]
             block(con, now, address, f"reply sorted as {label}", cfg=cfg)

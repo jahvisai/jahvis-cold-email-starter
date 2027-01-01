@@ -6,6 +6,15 @@
     "body": "Hi Pat,\n\nYour team page says you opened a second office in Doral this fall. Who picks up new leads when both offices are out showing homes?\n\nI wrote a one-page checklist for that hand-off. Want me to send it?",
     "author": "owner",
     "fact": "Opened a second office in Doral this fall",
-    "fact_url": "https://sample-realty.test/team"
+    "fact_url": "https://sample-realty.test/team",
+    "fact_kind": "signal",
+    "pattern": "question-about-the-chore"
+  },
+  {
+    "email": "pat@sample-realty.test",
+    "step": 2,
+    "subject": "sample realty's two offices",
+    "body": "Hi Pat,\n\nOne tip from that page, in case it helps today: give every new lead one named person before lunch, even if that person only sends a text.\n\nThis is my last note. If you ever want the rest, just answer this email.",
+    "author": "owner"
   }
 ]

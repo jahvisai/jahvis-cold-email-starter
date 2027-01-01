@@ -13,7 +13,7 @@ Copy this to `target.md` in the main folder. Every skill reads it. Write only wh
 
 - What I sell, in one line:
 - The problem it fixes:
-- The free thing I can give first:
+- The free thing I can give first (best: a small service others charge for):
 - Proof that is real (leave empty if there is none, and never invent any):
 
 ## Limits
