@@ -109,10 +109,25 @@ class Dns(Base):
             self.assertEqual(there.writes, [])
 
     def test_dmarc_step(self):
-        there = FakeCloudflare([{"id": "7", "type": "TXT", "name": "_dmarc.send.test", "content": '"v=DMARC1; p=none; rua=mailto:a@send.test"'}])
-        self.assertIn("next: v=DMARC1; p=quarantine; pct=25; rua=mailto:a@send.test", dns.dmarc("send.test", "quarantine", 25, call=there))
+        there = FakeCloudflare([{"id": "7", "type": "TXT", "name": "_dmarc.send.test", "content": '"v=DMARC1; p=none; pct=50; rua=mailto:a@send.test"'}])
+        self.assertIn("next: v=DMARC1; p=quarantine; rua=mailto:a@send.test", dns.dmarc("send.test", "quarantine", call=there))
         self.assertEqual(there.writes, [])
         dns.dmarc("send.test", "quarantine", yes=True, call=there)
         self.assertEqual(there.have[0]["content"], '"v=DMARC1; p=quarantine; rua=mailto:a@send.test"')
         with self.assertRaises(ConfigError):
             dns.dmarc("send.test", "quarantine", call=FakeCloudflare())
+
+    def test_typing_mistakes_still_protect_the_main_domain(self):
+        for never in ("main.test", ["https://main.test"], ["main.test "], ["@main.test"], ["www.main.test/"], ["Main.Test."], ["not a domain"], [""]):
+            there = FakeCloudflare()
+            with self.subTest(never), self.assertRaises(ConfigError):
+                dns.setup("main.test", GIVEN, never, "", True, there)
+            self.assertEqual(there.writes, [])
+        with self.assertRaises(ConfigError):
+            self.setup_config(never_send_from=["https://send.test"])
+
+    def test_real_records_that_look_odd(self):
+        rows = [{"type": "MX", "name": "@", "content": "mail.your-server.de"}, GIVEN[1], {"type": "TXT", "name": "send", "content": "v=spf1 include:x.test -all"}]
+        self.assertEqual(len(dns.wanted(rows, "send.test")), 4)
+        with self.assertRaises(ConfigError):
+            dns.wanted([{"type": "CNAME", "name": "a", "content": "x.test"}, {"type": "TXT", "name": "a", "content": "hi"}], "send.test")

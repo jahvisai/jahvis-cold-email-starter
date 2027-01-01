@@ -32,6 +32,8 @@ def read_shared(folder, name, now=None, max_age_hours=None) -> set[tuple[str, st
         entries, at = data["entries"], parse(data["updated_at"])
         if data["sha256"] != _digest(entries):
             raise ValueError
+        if "instantly_at" in data:  # that tool also passes on stops from Instantly, so those must be fresh too
+            at = min(at, parse(data["instantly_at"]))
         found = {read_entry(value) for value in entries}
     except (OSError, ValueError, KeyError, TypeError, AttributeError, ListError) as exc:
         raise ListError(f"the shared stop list of {name} is missing or damaged") from exc
@@ -40,7 +42,7 @@ def read_shared(folder, name, now=None, max_age_hours=None) -> set[tuple[str, st
     return found
 
 
-def publish(folder, name, rows, now) -> int:
+def publish(folder, name, rows, now, **extra) -> int:
     """Add our stops to our own file. What is already in it stays, so a new computer can never empty it."""
     path = shared_path(folder, name)
     if not Path(folder).is_dir():
@@ -50,7 +52,7 @@ def publish(folder, name, rows, now) -> int:
     temp = path.with_suffix(f".{os.getpid()}.tmp")
     with open(temp, "w", encoding="utf-8") as handle:
         os.chmod(temp, 0o600)
-        json.dump({"name": name, "updated_at": iso(now), "sha256": _digest(entries), "entries": entries}, handle)
+        json.dump({"name": name, "updated_at": iso(now), "sha256": _digest(entries), "entries": entries, **extra}, handle)
         handle.flush()
         os.fsync(handle.fileno())
     os.replace(temp, path)
@@ -96,18 +98,23 @@ def sync_all(con, cfg, now, instantly=None) -> None:
         set_state(con, "stops_synced", None)
         return
     folder = folder_of(cfg) if s["folder"] else None
+    def share():
+        extra = {"instantly_at": get_state(con, "instantly_synced" if s["instantly"] == "api" else "instantly_file_at", "1970-01-01T00:00:00Z")} if s["instantly"] else {}
+        publish(folder, s["name"], blocked_rows(con), now, **extra)
     if folder:
+        share()  # ours goes out first, so a broken list elsewhere never holds back our stops, and two tools never wait for each other
         for name in s["others"]:
             add_blocks(con, now, read_shared(folder, name, now, s["max_age_hours"]), "shared list")
     if s["instantly"] == "api":
         from . import instantly as api
         (instantly or api.sync)(con, cfg, now)
+        set_state(con, "instantly_synced", iso(now))
     elif s["instantly"] == "file":
         at = get_state(con, "instantly_file_at")
         if not at or now - parse(at) > timedelta(hours=s["max_age_hours"]):
             raise ListError(f"stops from Instantly were not brought in during the last {s['max_age_hours']} hours. Use block-file --from-instantly")
     if folder:
-        publish(folder, s["name"], blocked_rows(con), now)
+        share()
     export_blocked(con, cfg.data_dir / "do-not-contact.csv")
     set_state(con, "stops_synced", iso(now))
 

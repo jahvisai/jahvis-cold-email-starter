@@ -4,7 +4,8 @@ from __future__ import annotations
 import re
 
 from .config import EMAIL, domain_of
-from .db import event, iso
+from .db import event, iso, set_state
+from .notes import wrote_from
 from .people import FREE_MAIL, ListError, block
 
 SENT = "SELECT c.*, d.subject AS sent_subject, d.mailbox AS sent_from FROM contacts c JOIN drafts d ON d.contact_id=c.id AND d.step=1 AND d.status IN ('sent','sending','unknown')"
@@ -31,9 +32,15 @@ def matches(con, mailbox, subject, everything, sender) -> dict[int, str]:
 def queue(con, now, number, mailbox, subject, own, everything, sender) -> None:
     """hold_all: it reads like a short personal stop, but nothing says who we wrote to. Then follow-ups wait for the owner."""
     found = matches(con, mailbox, subject, everything, sender)
-    answer_like = re.match(r"\s*(re|rv)\s*:", subject or "", re.I) or not re.search(r"https?://|www\.", everything, re.I)
-    personal = len(own.split()) <= 40 and bool(answer_like)
+    # An advert has its "unsubscribe" and a link in one line. A person has links only in the signature.
+    from .inbox import says_no, says_stop
+    advert = [line for line in own.splitlines() if says_stop(line) and re.search(r"https?://|www\.", line, re.I)]
+    plain = [line for line in own.splitlines() if says_stop(line) and line not in advert]
+    answer_like = re.match(r"\s*(re|rv)\s*:", subject or "", re.I) or plain or not advert or says_no(own)
+    personal = len(own.split()) <= 60 and bool(answer_like)
     anyone = con.execute(SENT + " WHERE d.mailbox=? LIMIT 1", (mailbox,)).fetchone()
+    if not found and personal and wrote_from(con, mailbox):
+        set_state(con, "warm_hold", iso(now))  # maybe a warm-up person: no notes until the owner has looked
     if not found and not (personal and anyone):
         return  # nobody was written to from here, or it is an advert that has "unsubscribe" in it
     con.execute("UPDATE inbound SET text=? WHERE id=?", (own[:2000], number))
@@ -72,7 +79,11 @@ def answer(con, cfg, now, number, who: str) -> None:
         person = con.execute("SELECT id, email FROM contacts WHERE " + ("email=?" if EMAIL.match(value) else "id=?"), (value,)).fetchone()
         if not person:
             raise ListError("that person is not on the list")
-        block(con, now, person["email"], "asked to stop", cfg=cfg)
+        if con.execute("SELECT kind FROM inbound WHERE id=?", (number,)).fetchone()["kind"] == "stop":
+            block(con, now, person["email"], "asked to stop", cfg=cfg)
+        else:  # they answered from another address, so no more follow-ups, the same as any reply
+            con.execute("UPDATE contacts SET status='replied' WHERE id=? AND status IN ('new','active')", (person["id"],))
+            con.execute("UPDATE drafts SET status='cancelled' WHERE contact_id=? AND status IN ('draft','approved')", (person["id"],))
         con.execute("UPDATE inbound SET contact_id=? WHERE id=?", (person["id"], number))
     con.execute("UPDATE stop_review SET done_at=?, answer=? WHERE inbound_id=?", (iso(now), "nobody" if who == "nobody" else "linked", number))
     event(con, now, "stop_answered")

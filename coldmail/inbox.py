@@ -13,10 +13,11 @@ import urllib.request
 from datetime import timedelta
 from email.utils import getaddresses
 
+from . import notes
 from .config import LOCAL, norm_email, secret
 from .db import event, halt, iso, set_state
 from .people import block
-from .stops import queue
+from .stops import matches, queue
 
 STOP = re.compile(
     r"\b(unsubscribe|unsub|opt(\s|-)?((me|us)\s)?out|remove (me|my|us|our)|take (me|us) off|off (your|this|the) (mailing )?list"
@@ -193,12 +194,33 @@ def handle(con, cfg, box_email, raw: bytes, now) -> str:
         event(con, now, "unreadable")
     text = text.encode("utf-8", "replace").decode("utf-8")
     cid = find_contact(con, msg, kind if readable else "complaint", raw)
+    if cid is None:
+        machine = kind in ("bounce_hard", "bounce_soft", "complaint")
+        words = header(msg, "Subject") + "\n" + text
+        stop = kind in ("stop", "reply", "gone") and (says_stop(words) or says_no(text) or bool(re.match(r"^\s*(stop|unsubscribe|remove)\b", header(msg, "Subject"), re.I)))
+        ids = re.findall(r"<[^<>\s]{1,250}>", header(msg, "In-Reply-To") + " " + header(msg, "References") + " " + (everything(msg, raw) if machine else ""))
+        friend = notes.who(con, ids, addresses_in(msg, "From", "Reply-To") if msg.keys() else [], everything(msg, raw) if machine or stop or not readable else "")
+        if friend:
+            warm = notes.incoming(con, now, box_email, friend, "" if machine else sender_of(msg), kind, stop, readable)
+            whole = raw[:200_000].decode("utf-8", "replace") + body_text_safe(msg)
+            about = stop and matches(con, box_email, header(msg, "Subject"), whole, sender_of(msg))
+            number = con.execute("INSERT INTO inbound(mailbox,message_key,kind,at,text) VALUES(?,?,?,?,'')", (box_email, key, "stop" if about else "warm", iso(now))).lastrowid
+            if about:  # their stop may also be about someone on the cold list, who waits until the owner has looked
+                queue(con, now, number, box_email, header(msg, "Subject"), text, whole, sender_of(msg))
+            check_limits(con, cfg, now)
+            return warm
     if kind in ("bounce_hard", "bounce_soft", "complaint") and not (cid and con.execute(
             "SELECT 1 FROM drafts WHERE contact_id=? AND status IN ('sent','sending','unknown')", (cid,)).fetchone()):
         event(con, now, "unmatched_" + kind)  # anyone can fake one of these, so it only shows in the report
         return "other"
     newsletter = header(msg, "List-Id") or header(msg, "List-Unsubscribe")
-    if cid is None and (kind != "stop" or newsletter or (readable and not says_stop(text + "\n" + header(msg, "Subject")))):
+    if cid is None and not newsletter and readable and kind in ("gone", "reply"):
+        words = header(msg, "Subject") + "\n" + text
+        if says_stop(words) or says_no(text):
+            kind = "stop"
+        elif kind == "reply" and maybe_reply(con, box_email, header(msg, "Subject"), raw[:200_000].decode("utf-8", "replace") + body_text_safe(msg), sender_of(msg)):
+            return keep_unclear(con, now, box_email, key, msg, raw, text)
+    if cid is None and (kind != "stop" or newsletter or (readable and not says_stop(text + "\n" + header(msg, "Subject")) and not says_no(text))):
         return "other"  # normal mail that is not about a cold email; nothing is stored
     person = con.execute("SELECT * FROM contacts WHERE id=?", (cid,)).fetchone() if cid else None
     con.execute("BEGIN IMMEDIATE")
@@ -231,6 +253,32 @@ def handle(con, cfg, box_email, raw: bytes, now) -> str:
         raise
     check_limits(con, cfg, now)
     return kind
+
+
+SAYS_NO = re.compile(r"\A\W*(no,? ?(thanks|thank you|gracias)|not interested|no me interesa|we('re| are) not interested)\b", re.I)
+
+
+def says_no(text) -> bool:
+    return bool(SAYS_NO.match(text)) and len(text.split()) <= 40
+
+
+def maybe_reply(con, mailbox, subject, everything, sender) -> bool:
+    """An answer that came from another address: it names an address we wrote to, or has our subject after "Re:"."""
+    why = set(matches(con, mailbox, subject if re.match(r"\s*(re|rv)\s*:", subject, re.I) else "", everything, sender).values())
+    return bool(why & {"their address is in the email", "same subject as our email"})
+
+
+def keep_unclear(con, now, mailbox, key, msg, raw, text) -> str:
+    """Not a stop, but maybe their answer. The person waits until the owner says who it was."""
+    con.execute("BEGIN IMMEDIATE")
+    try:
+        number = con.execute("INSERT INTO inbound(mailbox,message_key,contact_id,kind,at,text) VALUES(?,?,?,?,?,?)", (mailbox, key, None, "reply", iso(now), "")).lastrowid
+        queue(con, now, number, mailbox, header(msg, "Subject"), text, raw[:200_000].decode("utf-8", "replace") + body_text_safe(msg), sender_of(msg))
+        con.execute("COMMIT")
+    except BaseException:
+        con.execute("ROLLBACK")
+        raise
+    return "unclear"
 
 
 def check_limits(con, cfg, now):
@@ -339,6 +387,7 @@ def read_mailbox(con, cfg, box, now, opener=open_imap) -> dict:
 
 
 LABELS = ("interested", "not_now", "stop", "wrong_person", "angry", "other")
+OWNER_LABELS = (*LABELS, "meeting")  # only a person can say that a meeting was held
 
 
 def sort_replies(con, cfg, now, ask=None) -> dict:

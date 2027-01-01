@@ -1,0 +1,10 @@
+[
+  {"wait_days": 4, "subject": "", "gives": "a tip they can use today",
+   "body": "Hi {{first_name}}, one thing you can try today: send yourself a question through your own website form on a Saturday, and time how long the answer takes. Most owners have never done it."},
+  {"wait_days": 5, "subject": "a two-line answer that works", "gives": "words they can copy",
+   "body": "Hi {{first_name}}, here is a short first answer for a new lead: \"Got it, thank you. I can call you at 4 today or 10 tomorrow. Which is better?\" It gives two choices, so people pick one."},
+  {"wait_days": 7, "subject": "", "gives": "a free check",
+   "body": "If it helps, I can fill in the form on your site and write down what a new lead sees, step by step. It takes me ten minutes and it is free. Should I do it for {{company_name}}?"},
+  {"wait_days": 7, "subject": "", "gives": "a clear end",
+   "body": "Hi {{first_name}}, this is my last note. If new leads are not a problem right now, no answer is needed. If that changes, just answer here and I will send the checklist."}
+]
