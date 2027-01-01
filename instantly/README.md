@@ -20,7 +20,7 @@ Use this when you need about 100 or more new people a day, or you run it for a c
 5. Write and approve with this repo as usual, then run `python3 -m coldmail export-instantly instantly.csv`. It pulls in new stops first, and it leaves out anyone whose check is old or whose text changed. This sender then leaves those people alone, so nobody hears from you twice.
 6. In Instantly, make a campaign and upload the file. Pick `Subject_line` as the subject and `Email_body` as the text from the list of variables. Add a second step 4 business days later with an empty subject and `Follow_up_body`, and only for people who have one. Open the preview and read three people before you go on: the line breaks must look right.
 7. Add your postal address, the line that says it is a business offer, and an unsubscribe line. Turn on "stop on reply" and "text only". Turn off open and link tracking.
-8. Send the campaign to 10 of your own inboxes. Start only if 8 or more land in the main inbox.
+8. Test it first: make a second campaign with the same emails and only 10 of your own inboxes in it, and start that one. Start the real campaign only if 8 or more land in the main inbox.
 
 ## Move from the starter
 

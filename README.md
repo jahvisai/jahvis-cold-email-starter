@@ -145,6 +145,7 @@ Keep your mailbox and unsubscribe page open for at least 30 days after your last
 A person who says stop to one tool must not hear from another. Fill in `stop_sync` in `config.json`:
 
 - **Nothing else sends for you:** `"only_sender": true`.
+- **A newsletter or CRM sends too:** it can't write our shared list. Save its stops as a CSV file, put that file in `dnc_files`, and keep `only_sender` on `true` if nothing else sends. Save a new copy each day before you send. The sender blocks everyone in the file, but it can't tell if the file is old.
 - **Another bot or program sends too:** put a private folder both can reach in `folder`, and the other tool's name in `others`. Each tool keeps its own file there. Before it sends, the other tool runs this, and sends nothing if it fails:
 
   ```
